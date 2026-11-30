@@ -1,0 +1,92 @@
+# 哲风壁纸 HaoWallpaper
+
+haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
+只做浏览、搜索、收藏和预览图保存；原图 4K 下载需原站账号登录，App 内不做。
+
+## 功能（v1）
+
+- **宽屏 / 竖屏 / 动态**三个列表页：排序分段（最热 / 最新 / 推荐，默认最热）、
+  分类 chips 横向滚动（getTypeAll 的 "1" 分类）、上拉翻页、下拉刷新。
+  宽屏 2 列 16:9、竖屏 3 列按 rw/rh 比例、动态 2 列带播放角标。
+  每张卡显示缩略图、标签、分辨率、下载量。
+- **详情页**：静态用 previewPath 大图，动态用 VideoPlayer 播 videoPath
+  （加载失败退回缩略图）；标签 chips、分辨率、大小、下载量、收藏量、
+  发布时间、分类名；保存到相册（静态存预览图、动态存视频）、分享、
+  在原站打开（WKWebView）、本地收藏（UserDefaults）。
+- **搜索页**：输入框调 selSearchList 拿联想词，点词调列表（lbName），
+  结果 2 列网格；无结果时空态 + 去原站搜按钮。
+- **我的页**：本地收藏网格、关于（版本 / commit / 构建号 / 日期）、
+  声明、打开哲风壁纸官网（WKWebView，登录后可在站内按站方流程下载原图）。
+
+## 接口来源与密钥轮换风险
+
+- 站点：https://haowallpaper.com ，Nuxt SPA + Spring Boot 后端，
+  接口前缀 `https://haowallpaper.com/link`，外层响应
+  `{"status":200,"msg":"成功","type":null,"data":...}`。
+- 加密：AES-128-CBC + PKCS7，KEY=`68zhehao2O776519`（第 10 位是大写字母 O，
+  不是数字 0），IV=`aa176b7519e84710`，按 UTF-8 解析。请求把明文 JSON 加密，
+  取原始密文的 Base64（不是 OpenSSL 盐格式），URL 编码后放进 GET 参数 `data`；
+  响应 data 同样是 Base64 密文，同一密钥解密，去掉尾部 `\0` 再解析 JSON。
+  **不要在请求里加 `__responseCodec` 参数**（不加返回 CBC 格式；加了返回
+  `hwa1.` 的 AES-GCM+gzip 新格式，App 不做那套，收到 `hwa1.` 会提示
+  「接口格式变了，请用原站浏览」并给原站入口）。
+- 请求头（每次请求都带）：`Accept: application/json`、
+  `Referer: https://haowallpaper.com/homeView?isSel=false&page=1`、
+  `token: ack_<毫秒时间戳><0~999999999 随机数>`（每次请求新生成）。
+- 接口：`GET /link/pc/wallpaper/wallpaperList?data=<密文>`（明文 JSON 字段
+  page / rows / sortType / wpType / lbId / isFavorites / typeId / lbName）；
+  `GET /link/pc/wallpaper/getTypeAll`（无参数，解密后
+  `{"1":[分类...],"2":[K 数档...],"3":[颜色...]}`）；
+  `GET /link/pc/wallpaper/selSearchList?search=<关键词>`（明文，data 是字符串数组）。
+- 图片 CDN：`https://img.haowallpaper.com` + 接口返回的 thumbPath / previewPath，
+  不要自己拼日期目录。原图接口 `getCompleteUrl` 匿名返回 401，必须登录，
+  所以 App 不调它。
+
+### 密钥轮换风险
+
+KEY / IV 是写死在 `ios/Sources/HaoWallpaper/Crypto.swift` 里的站方密钥，
+**站方随时可能轮换**。轮换后全部加密接口会解密失败，列表页会显示中文错误
++ 重试按钮，App 不会白屏或崩溃。届时需要重新抓包拿到新 KEY / IV，
+改 `Crypto.swift` 里的两个常量，重新发版。`hwa1.` 格式同理：那是站方的新格式，
+App 检测到会直接提示用原站浏览，不会假装能用。
+
+## 构建方法
+
+工程用 XcodeGen 生成（`ios/project.yml` 是唯一事实来源），不要手改
+`.xcodeproj`。GitHub Actions 自动构建未签名 IPA：
+
+```bash
+cd ios && xcodegen generate
+xcodebuild archive \
+  -project HaoWallpaper.xcodeproj \
+  -scheme HaoWallpaper \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath .build/HaoWallpaper.xcarchive \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+```
+
+产物在 Actions 的 `haowallpaper-ipa` artifact（`dist/haowallpaper.ipa`），
+用 AltStore / Sideloadly / eSign / 全能签等重签后安装。
+构建信息（commit / 构建号 / 日期）由 workflow 在构建前写进
+`ios/Sources/HaoWallpaper/BuildInfo.generated.swift`，该文件不进 git；
+本地构建时它显示「本地构建」。
+
+## 已知限制
+
+- **原图需登录**：匿名只能保存 2K 预览图（详情页按钮下标注了），原图 4K
+  需在原站登录后下载（我的页有官网入口）。
+- **搜索 lbName 可能 0 结果**：实测 `wallpaperList` 传 `search:"猫"` 返回 0 条、
+  `lbName:"猫"` 也返回 0 条。搜索页不假装精确：点联想词后有结果就展示，
+  没有就显示空态 + 去原站搜按钮。
+- **密钥可能轮换**：见上节。
+- **组合 wpType 已实测可用**（2026-11-30）：动态 tab 的 `"3,4,5,6"` total 12371，
+  搜索的 `"1,2,3,4,5,6"` total 24000，`"5,6"` total 1297。
+- **rows 只能用 12**（2026-11-30 实测）：`rows=24` 返回 400「壁纸分页参数不正确」，
+  代码默认 12，异常时自动退回 12 再试一次。
+
+## 声明
+
+非官方第三方客户端，壁纸版权归原作者与哲风壁纸所有，仅供个人欣赏。
+App 内图片均来自 haowallpaper.com 在线加载，不打包进 App；
+原图下载需原站账号登录。
