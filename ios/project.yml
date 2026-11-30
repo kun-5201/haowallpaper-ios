@@ -1,0 +1,42 @@
+name: HaoWallpaper
+
+options:
+  bundleIdPrefix: com.kun5201
+  deploymentTarget:
+    iOS: "16.2"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  HaoWallpaper:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/HaoWallpaper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kun5201.haowallpaper
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      # info.path 是 XcodeGen 必填项（缺了整个 spec 解码失败）——它不是
+      # 「读磁盘上已有的 plist」，而是 XcodeGen 生成工程时把下面 properties
+      # 写成 Info.plist 的落盘路径（构建机上生成，不进提交）。
+      path: Sources/HaoWallpaper/Info.plist
+      properties:
+        CFBundleDisplayName: 哲风壁纸
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: "保存壁纸到相册"

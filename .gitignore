@@ -1,0 +1,9 @@
+# XcodeGen 生成的工程（以 ios/project.yml 为唯一事实来源）
+*.xcodeproj
+*.xcworkspace
+# 构建产物
+.build/
+DerivedData/
+# 构建机生成的构建信息（不在 git 里）
+ios/Sources/HaoWallpaper/BuildInfo.generated.swift
+.DS_Store
