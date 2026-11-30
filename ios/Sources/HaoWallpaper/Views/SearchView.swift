@@ -107,9 +107,9 @@ struct SearchView: View {
 
     private var resultsView: some View {
         VStack(spacing: 0) {
-            if let activeTerm {
+            if let term = activeTerm {
                 HStack {
-                    Text("正在搜「\(activeTerm)」")
+                    Text("正在搜「\(term)」")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
