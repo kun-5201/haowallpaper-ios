@@ -185,6 +185,31 @@ enum HaoAPI {
         return .pending
     }
 
+    /// 微信登录回调（v2.1.7）：长轮询拿到 405 后，把 wx_code 送去站方。
+    /// v2.1.6 之前是裸 `URLSession.shared.data(from: callbackURL)`——
+    /// 没有任何请求头；实测（2026-12-02 用户最新截图的票 061mvICk0lRe0w3k
+    /// 长轮询 405、授权码还在，但我拿码去 GET 回调站方回 305「已处理」）
+    /// 说明码已经被送去站方了，可 App 还是检不出登录。改成走 makeRequest
+    ///（Accept + Referer 与 stateLogin 一致，**不带 token**，与站方
+    /// authMode 'none' 一致），确保站方正常受理这个 GET、把登录挂到
+    /// state 上。返回解析出的用户（有 token 才返回），解析不出返回 nil。
+    static func wxLoginCallback(code: String, state: String) async -> LoginUserData? {
+        let query = plainQueryString([
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "state", value: state),
+        ])
+        guard let url = URL(string: apiBase + "/app/appUser/wxLogin?" + query) else { return nil }
+        await APIThrottle.shared.waitForTurn()
+        do {
+            let (data, response) = try await URLSession.shared.data(for: makeRequest(url: url, includeToken: false))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            guard let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
+            return unwrapUser(from: json)
+        } catch {
+            return nil
+        }
+    }
+
     /// 匿名 token：ack_<毫秒时间戳><0~999999999 随机数>，每次请求新生成一个。
     static func anonymousToken() -> String {
         let millis = Int(Date().timeIntervalSince1970 * 1000)
