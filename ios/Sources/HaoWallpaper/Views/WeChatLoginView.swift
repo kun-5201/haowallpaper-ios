@@ -1,6 +1,18 @@
 import SwiftUI
 
-/// 微信扫码登录（v2.1.6，2026-12-02 定：修 v2.1.5 仍报「还是无法登录」）:
+/// 微信扫码登录（v2.1.7，2026-12-02 定：修 v2.1.6 仍报「还是无法识别登录」）:
+///
+/// v2.1.7 决定性证据（实测）：用户最新截图（05:57）的二维码解出来是票
+/// 061mvICk0lRe0w3k，拿它问长轮询返回 `window.wx_errcode=405;window.wx_code='021wVv...';`
+/// ——405 已确认，授权码还在；再拿这个码去 GET 站方回调，站方回 HTTP 305
+/// 「微信授权请求已处理」——码已经被用掉了（最可能是 App 的长轮询或微信
+/// 那边的跳转送的），但 App 还是显示“还没检测到登录”。所以链路断在“登录
+/// 已存到站方、App 的 stateLogin 轮询却检不出”这一环，或码送去时用的
+/// state 不对。v2.1.6 的双格式解析没修好，说明问题不在返回格式。v2.1.7
+/// 改两件：① wxLogin 回调的 GET 改走 makeRequest（Accept + Referer 与
+/// stateLogin 一致，不带 token），确保站方正常受理；② 登录页最底部加一
+/// 行诊断小字（state 前 8 位、当前票号前 8 位、长轮询最后一次 errcode、
+/// stateLogin 最后一次结果），用户截图后能直接定位哪一环断了。
 ///
 /// v2.1.6 唯一没排除的可能：登录成功时 stateLogin 的 `data` 根本不是密文
 /// 字串，而已经是明文对象。旧代码只认 `data` 是字串，`data` 是对象就直接
@@ -59,6 +71,16 @@ struct WeChatLoginView: View {
     /// 轮询代数：refresh() 时 +1，旧的 poll 循环、旧的取码任务与旧的
     /// 长轮询看到代数变了就退出，只留新代数的循环在跑。state 不随代数换。
     @State private var pollGeneration = 0
+    /// 诊断小字（v2.1.7）：只显示前 8 位和轮询状态，不显示完整 state、
+    /// 票号、code、token。用户截图后能直接看到 App 眼里的 state、票号
+    /// 和轮询结果，定位到底哪一环断了。
+    /// diagTicket：当前显示的那张码的票号（longPollSession 里赋值）。
+    @State private var diagTicket = ""
+    /// diagLongPoll：长轮询最后一次结果（errcode 数字 / 网络错 / 解析失败）。
+    @State private var diagLongPoll = "未开始"
+    /// diagStateLogin：stateLogin 最后一次结果（200 有 token / 200 无 token /
+    /// 305 / 429 / 网络错 / 出错）。
+    @State private var diagStateLogin = "未开始"
 
     private var qrURL: URL {
         // 站方 WxLogin 的参数（CKwXNI4h.js 的 J() 里写死的）：
@@ -147,11 +169,11 @@ struct WeChatLoginView: View {
     /// 408 未扫 → 2 秒后继续；404 已扫未确认 → 显示「扫描成功，在微信中轻触
     /// 允许即可登录」，0.1 秒后继续；403 用户取消 → 显示「你已取消此次登录」，
     /// 2 秒后继续；402 二维码过期 → 返回 .expired（调用方换码重跑）；
-    /// 500 → 200 毫秒后重试；405 已确认 → `wx_code` 就是授权码，立即 GET
-    /// 站方回调 `https://haowallpaper.com/link/app/appUser/wxLogin?code=...&state=...`
-    ///（站方收到这个 GET 才把登录结果挂到 state 上），拿回响应解析（密文
-    /// 或明文两种都认）：解析出带 token 的用户就立即登录，不等 stateLogin
-    /// 轮询；解析不出才继续等轮询。
+    /// 500 → 200 毫秒后重试；405 已确认 → `wx_code` 就是授权码，立即
+    /// 调 `HaoAPI.wxLoginCallback`（v2.1.7：走 makeRequest，带 Accept +
+    /// Referer、不带 token）把 code 送去站方（站方收到这个 GET 才把登录
+    /// 结果挂到 state 上），拿回响应解析（密文或明文两种都认）：解析出带
+    /// token 的用户就立即登录，不等 stateLogin 轮询；解析不出才继续等轮询。
     /// 网络出错/超时/响应解析失败都重试继续跑，不要停——微信自己的页面
     /// 就是出错就停，才会永远卡在二维码上。
     private func longPoll(generation: Int, ticket: String) async -> LongPollResult {
@@ -175,6 +197,7 @@ struct WeChatLoginView: View {
                 text = String(data: data, encoding: .utf8)
             } catch {
                 // 超时/断网：歇一下再问，不要停。
+                diagLongPoll = "网络错"
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 continue
             }
@@ -184,9 +207,11 @@ struct WeChatLoginView: View {
                   let codeRange = Range(match.range(at: 1), in: text),
                   let errcode = Int(text[codeRange])
             else {
+                diagLongPoll = "解析失败"
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 continue
             }
+            diagLongPoll = "\(errcode)"
             switch errcode {
             case 408:
                 // 未扫：2 秒后继续；下一次不带 last。
@@ -218,27 +243,13 @@ struct WeChatLoginView: View {
                 }
                 if !code.isEmpty {
                     statusText = "已确认，正在登录…"
-                    var callback = URLComponents(string: "https://haowallpaper.com/link/app/appUser/wxLogin")!
-                    callback.queryItems = [
-                        URLQueryItem(name: "code", value: code),
-                        URLQueryItem(name: "state", value: state),
-                    ]
-                    if let callbackURL = callback.url {
-                        // 拿回响应解析：站方回调可能直接返回带 token 的用户
-                        // 信息（密文字串和明文对象两种都认，复用
-                        // HaoAPI.unwrapUser）。解析出来就立即登录，不等
-                        // stateLogin 轮询；解析不出才继续等轮询。这个 GET
-                        // 本身不带 token（与 stateLogin 一致）。
-                        do {
-                            let (callbackData, _) = try await URLSession.shared.data(from: callbackURL)
-                            if let callbackJSON = try? JSONSerialization.jsonObject(with: callbackData),
-                               let user = HaoAPI.unwrapUser(from: callbackJSON) {
-                                authStore.apply(user)
-                                succeed()
-                            }
-                        } catch {
-                            // 回调失败 / 解析不出：继续等 stateLogin 轮询。
-                        }
+                    // v2.1.7：回调走 HaoAPI.wxLoginCallback（带 Accept +
+                    // Referer、不带 token 的 makeRequest），不再裸 GET。
+                    // 解析出带 token 的用户就立即登录，不等 stateLogin
+                    // 轮询；解析不出才继续等轮询。
+                    if let user = await HaoAPI.wxLoginCallback(code: code, state: state) {
+                        authStore.apply(user)
+                        succeed()
                     }
                 }
                 return .done
@@ -263,6 +274,7 @@ struct WeChatLoginView: View {
             var displayedTicket: String? = nil
             if let ticket = await loadQRCode(generation: generation) {
                 displayedTicket = ticket
+                diagTicket = ticket
                 group.addTask { await self.longPoll(generation: generation, ticket: ticket) }
             }
             while generation == pollGeneration, !didSucceed {
@@ -272,6 +284,7 @@ struct WeChatLoginView: View {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     if let ticket = await loadQRCode(generation: generation) {
                         displayedTicket = ticket
+                        diagTicket = ticket
                         group.addTask { await self.longPoll(generation: generation, ticket: ticket) }
                     }
                     continue
@@ -289,6 +302,7 @@ struct WeChatLoginView: View {
                     }
                     if let newTicket {
                         displayedTicket = newTicket
+                        diagTicket = newTicket
                         group.addTask { await self.longPoll(generation: generation, ticket: newTicket) }
                         if generation == pollGeneration, !didSucceed {
                             statusText = "二维码已过期，已换一张新的"
@@ -389,6 +403,15 @@ struct WeChatLoginView: View {
                 .buttonStyle(.bordered)
 
                 Spacer()
+
+                // 诊断小字（v2.1.7）：只显示前 8 位和轮询状态，不显示完整
+                // state、票号、code、token。用户截图后能直接看到 App 眼里
+                // 的 state、票号和轮询结果，定位到底哪一环断了。
+                Text("state \(String(state.prefix(8))) · 票 \(diagTicket.isEmpty ? "—" : String(diagTicket.prefix(8))) · 长轮询 \(diagLongPoll) · stateLogin \(diagStateLogin)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
@@ -425,26 +448,41 @@ struct WeChatLoginView: View {
     }
 
     /// 问一次 stateLogin。返回 true 表示已登录成功（调用方直接结束）。
+    /// 每次结果都记到诊断小字里（diagStateLogin）。
     private func pollOnce(generation: Int) async -> Bool {
         guard !didSucceed, generation == pollGeneration else { return false }
         do {
             switch try await HaoAPI.pollLoginState(state: state) {
             case .loggedIn(let user):
+                diagStateLogin = "200 有 token"
                 authStore.apply(user)
                 succeed()
                 return true
             case .pending:
+                diagStateLogin = "200 无 token"
                 return false
             }
         } catch let error as APIError {
             // 429 站方限流：等久一点再问。
-            if case .httpStatus(let code) = error, code == 429 {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+            switch error {
+            case .httpStatus(let code):
+                diagStateLogin = "\(code)"
+                if code == 429 {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                }
+            case .serverError:
+                // pollLoginState 只在 status==305 时抛 serverError。
+                diagStateLogin = "305"
+            case .network:
+                diagStateLogin = "网络错"
+            default:
+                diagStateLogin = "出错"
             }
             // 其他失败（网络抖动、服务端没准备好）都当作还没登录，继续问。
             return false
         } catch {
             // 同上，继续问。
+            diagStateLogin = "网络错"
             return false
         }
     }
@@ -466,6 +504,7 @@ struct WeChatLoginView: View {
         pollGeneration += 1
         qrImage = nil
         qrLoadFailed = false
+        diagTicket = ""
         statusText = "正在加载二维码…"
         let generation = pollGeneration
         Task { await longPollSession(generation: generation) }
