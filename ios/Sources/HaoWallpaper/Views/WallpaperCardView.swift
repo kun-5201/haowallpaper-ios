@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 列表页种类：宽屏 / 竖屏 / 动态 / 头像。
-enum ListKind {
+enum ListKind: Hashable {
     case wide
     case tall
     case dynamic
@@ -61,9 +61,12 @@ enum ListKind {
 }
 
 /// 列表里的一张壁纸卡片：缩略图、标签前两三个、分辨率、下载量。
+/// serverFavorited 为 true 时图片左上角叠红色爱心小徽标（服务端已收藏）。
 struct WallpaperCardView: View {
     let item: WallpaperItem
     let kind: ListKind
+    /// 服务端已收藏时为 true，左上角叠红色爱心徽标；默认 false，旧调用不用改。
+    var serverFavorited: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -102,6 +105,15 @@ struct WallpaperCardView: View {
                         .foregroundColor(.white)
                         .shadow(radius: 3)
                         .padding(6)
+                }
+
+                if serverFavorited {
+                    Image(systemName: "heart.fill")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .shadow(radius: 2)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
 

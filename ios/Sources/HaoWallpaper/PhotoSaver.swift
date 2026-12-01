@@ -61,6 +61,19 @@ enum PhotoSaver {
         }
     }
 
+    static func saveImageData(_ data: Data) async throws {
+        try await ensureAddOnlyAuthorization()
+        guard UIImage(data: data) != nil else { throw SaveError.invalidImage }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .photo, data: data, options: nil)
+            }
+        } catch {
+            throw SaveError.saveFailed(error)
+        }
+    }
+
     static func saveVideo(from url: URL) async throws {
         try await ensureAddOnlyAuthorization()
         let tempURL: URL

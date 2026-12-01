@@ -14,6 +14,7 @@ struct HaoWallpaperApp: App {
                 .environmentObject(authStore)
                 .task {
                     await appState.loadCategoriesIfNeeded()
+                    await appState.loadFacetsIfNeeded()
                 }
         }
     }

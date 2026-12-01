@@ -1,29 +1,36 @@
 import SwiftUI
 
-/// 宽屏 / 竖屏 / 动态三个列表页共用：
-/// 排序分段（最新 / 推荐 / 最热，默认最热）、分类 chips 横向滚动、
-/// 上拉翻页、下拉刷新；网络失败 / 解密失败显示中文错误 + 重试按钮。
+/// 列表页链接目标：点卡片进详情页，或进头像裁剪（头像 tab 用）。
+enum WallpaperListLinkDestination {
+    case detail
+    case avatarCrop
+}
+
+/// 纯列表组件：没有自己的 NavigationStack，靠祖先的 NavigationStack 解析
+/// .navigationDestination(for: WallpaperItem.self)。
+/// 排序 9 档 chips（WallpaperSort.all）、已选筛选项 chips、上拉翻页、
+/// 下拉刷新、底部翻页栏 + 跳页；网络失败 / 解密失败显示中文错误 + 重试按钮。
+/// 排序和筛选项用本地 @State（由 query 的初始值初始化），父级 query 变化时
+/// （发现页切宽屏/竖屏/动态、筛选结果页切类型）同步重置并重新加载。
 struct WallpaperListView: View {
-    let kind: ListKind
+    let query: WallpaperQuery
+    let linkDestination: WallpaperListLinkDestination
 
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var authStore: AuthStore
 
     @State private var items: [WallpaperItem] = []
     @State private var page = 1
     @State private var totalPages = 1
     @State private var sortType: Int
-
-    init(kind: ListKind) {
-        self.kind = kind
-        _sortType = State(initialValue: kind.defaultSortType)
-    }
-    @State private var selectedTypeId: String? = nil
+    @State private var activeFilter: WallpaperFilter
+    /// 服务端收藏态：wtId -> 是否已收藏（仅登录时查，失败静默跳过）。
+    @State private var serverFavorited: [String: Bool] = [:]
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String? = nil
     @State private var loadMoreError: String? = nil
     @State private var formatChanged = false
-    @State private var showSite = false
     @State private var showPageJump = false
     @State private var jumpText = ""
     /// 当前加载任务：点分类/排序/翻页时取消上一次没跑完的加载、立刻开始新的，
@@ -32,78 +39,174 @@ struct WallpaperListView: View {
     /// 加载序号：只有最新一次加载能改列表、清 loading 标志，旧的回来也作废。
     @State private var loadID = 0
 
+    init(query: WallpaperQuery, linkDestination: WallpaperListLinkDestination = .detail) {
+        self.query = query
+        self.linkDestination = linkDestination
+        _sortType = State(initialValue: query.sortType)
+        _activeFilter = State(initialValue: query.filter)
+    }
+
+    /// 兼容旧调用：按 kind 默认排序、空筛选。
+    init(kind: ListKind) {
+        self.init(query: WallpaperQuery(
+            kind: kind,
+            sortType: kind.defaultSortType,
+            filter: WallpaperFilter(
+                typeId: nil, colorId: nil, category: nil, color: nil,
+                mood: nil, layout: nil, lbName: nil, isFavorites: false
+            ),
+            titleOverride: nil
+        ))
+    }
+
     private var hasMore: Bool { page < totalPages }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                // 排序分段（默认最热；头像页默认是原站 headImgView 的 sortType 4）。
-                Picker("排序", selection: $sortType) {
-                    Text("最热").tag(3)
-                    Text("最新").tag(1)
-                    Text("推荐").tag(2)
-                    if kind == .avatar {
-                        Text("头像").tag(4)
+        VStack(spacing: 0) {
+            // 排序 9 档横向滚动 chips（1 最新 2 推荐 3 昨日热门 4 近三天热门
+            // 5 上周热门 6 上月热门 7 近3月热门 8 近半年热门 9 去年热榜）。
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(WallpaperSort.all, id: \.value) { entry in
+                        sortChip(label: entry.label, selected: sortType == entry.value) {
+                            guard sortType != entry.value else { return }
+                            sortType = entry.value
+                            requestLoad(reset: true)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
                 .padding(.horizontal)
-                .padding(.top, 8)
-                .onChange(of: sortType) { _ in
-                    requestLoad(reset: true)
-                }
+                .padding(.vertical, 8)
+            }
 
-                // 分类 chips 横向滚动
+            // 已选筛选项：有点叉清该项 +「清除全部」；清除后重置加载。
+            if !activeFilterChips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        categoryChip(title: "全部", typeId: nil)
-                        ForEach(appState.categories) { category in
-                            categoryChip(title: category.typeName, typeId: category.id)
-                        }
-                        if appState.categories.isEmpty, let categoriesError = appState.categoriesError {
-                            Button("分类加载失败，点按重试") {
-                                Task { await appState.retryCategories() }
+                        ForEach(activeFilterChips, id: \.key) { chip in
+                            filterChip(label: chip.label) {
+                                clearFilter(chip.key)
                             }
-                            .font(.caption)
-                            .foregroundColor(.red)
-                            .accessibilityLabel("分类加载失败：\(categoriesError)，点按重试")
                         }
+                        Button("清除全部") {
+                            activeFilter = WallpaperFilter(
+                                typeId: nil, colorId: nil, category: nil, color: nil,
+                                mood: nil, layout: nil, lbName: nil, isFavorites: false
+                            )
+                            requestLoad(reset: true)
+                        }
+                        .font(.subheadline)
+                        .foregroundColor(.red)
                     }
                     .padding(.horizontal)
-                    .padding(.vertical, 8)
+                    .padding(.bottom, 8)
                 }
+            }
 
-                // 列表 / 错误 / 空态
-                if formatChanged {
-                    formatChangedView
-                } else if let errorMessage, items.isEmpty {
-                    errorView(message: errorMessage)
-                } else if items.isEmpty && !isLoading {
-                    emptyView
-                } else {
-                    listView
-                }
-            }
-            .navigationTitle(kind.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .task {
-                await appState.loadCategoriesIfNeeded()
-                await runLoad(reset: true)
-            }
-            .sheet(isPresented: $showSite) {
-                WebViewSheet(url: URL(string: "https://haowallpaper.com")!, title: "哲风壁纸官网")
+            // 列表 / 错误 / 空态
+            if formatChanged {
+                formatChangedView
+            } else if let errorMessage, items.isEmpty {
+                errorView(message: errorMessage)
+            } else if items.isEmpty && !isLoading {
+                emptyView
+            } else {
+                listView
             }
         }
+        .task {
+            await appState.loadCategoriesIfNeeded()
+            await appState.loadFacetsIfNeeded()
+            await runLoad(reset: true)
+        }
+        .onChange(of: query) { _ in
+            // 父级 query 变了（发现页切类型、筛选结果页切类型/进新筛选）：
+            // 排序和筛选项跟 query 同步，重置加载。
+            sortType = query.sortType
+            activeFilter = query.filter
+            requestLoad(reset: true)
+        }
+    }
+
+    // MARK: - 已选筛选项
+
+    private enum ActiveFilterKey: Hashable {
+        case typeId, colorId, category, color, mood, layout, lbName, isFavorites
+    }
+
+    /// 当前生效的筛选项（label 用 facet/旧分类名，查不到就用 id 原值）。
+    private var activeFilterChips: [(key: ActiveFilterKey, label: String)] {
+        var chips: [(key: ActiveFilterKey, label: String)] = []
+        let f = activeFilter
+        if let typeId = f.typeId, !typeId.isEmpty {
+            chips.append((.typeId, appState.categoryName(for: typeId) ?? typeId))
+        }
+        if let colorId = f.colorId, !colorId.isEmpty {
+            chips.append((.colorId, appState.oldColors.first { $0.id == colorId }?.typeName ?? colorId))
+        }
+        if let category = f.category, !category.isEmpty {
+            chips.append((.category, facetName(category, in: appState.facets?.category) ?? category))
+        }
+        if let color = f.color, !color.isEmpty {
+            chips.append((.color, facetName(color, in: appState.facets?.color) ?? color))
+        }
+        if let mood = f.mood, !mood.isEmpty {
+            chips.append((.mood, facetName(mood, in: appState.facets?.mood) ?? mood))
+        }
+        if let layout = f.layout, !layout.isEmpty {
+            chips.append((.layout, facetName(layout, in: appState.facets?.layout) ?? layout))
+        }
+        if let lbName = f.lbName, !lbName.isEmpty {
+            chips.append((.lbName, "「\(lbName)」"))
+        }
+        if f.isFavorites == true {
+            chips.append((.isFavorites, "已收藏"))
+        }
+        return chips
+    }
+
+    private func facetName(_ id: String, in items: [FacetItem]?) -> String? {
+        items?.first { $0.id == id }?.name
+    }
+
+    /// 清掉某一项筛选（其余项保留），重置加载。
+    private func clearFilter(_ key: ActiveFilterKey) {
+        let f = activeFilter
+        activeFilter = WallpaperFilter(
+            typeId: key == .typeId ? nil : f.typeId,
+            colorId: key == .colorId ? nil : f.colorId,
+            category: key == .category ? nil : f.category,
+            color: key == .color ? nil : f.color,
+            mood: key == .mood ? nil : f.mood,
+            layout: key == .layout ? nil : f.layout,
+            lbName: key == .lbName ? nil : f.lbName,
+            isFavorites: key == .isFavorites ? false : f.isFavorites
+        )
+        requestLoad(reset: true)
     }
 
     // MARK: - 子视图
 
     private var listView: some View {
         ScrollView {
-            LazyVGrid(columns: kind.columns, spacing: 12) {
+            LazyVGrid(columns: query.kind.columns, spacing: 12) {
                 ForEach(items) { item in
-                    NavigationLink(value: item) {
-                        WallpaperCardView(item: item, kind: kind)
+                    Group {
+                        if linkDestination == .avatarCrop {
+                            NavigationLink(value: AvatarCropTarget(item: item)) {
+                                WallpaperCardView(
+                                    item: item, kind: query.kind,
+                                    serverFavorited: serverFavorited[item.wtId] ?? false
+                                )
+                            }
+                        } else {
+                            NavigationLink(value: item) {
+                                WallpaperCardView(
+                                    item: item, kind: query.kind,
+                                    serverFavorited: serverFavorited[item.wtId] ?? false
+                                )
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     .onAppear {
@@ -115,7 +218,7 @@ struct WallpaperListView: View {
                 if isLoadingMore {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .gridCellColumns(kind.columns.count)
+                        .gridCellColumns(query.kind.columns.count)
                 }
             }
             .padding()
@@ -263,33 +366,43 @@ struct WallpaperListView: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
                 .foregroundColor(.orange)
-            Text("接口格式变了，请用原站浏览")
+            Text("接口格式变了，请等新版")
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
                 .padding(.horizontal)
-            Button("打开哲风壁纸官网") {
-                showSite = true
-            }
-            .buttonStyle(.borderedProminent)
             Button("重试") {
                 requestLoad(reset: true)
             }
+            .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func categoryChip(title: String, typeId: String?) -> some View {
-        let selected = selectedTypeId == typeId
-        return Button(title) {
-            guard selectedTypeId != typeId else { return }
-            selectedTypeId = typeId
-            requestLoad(reset: true)
+    private func sortChip(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(label, action: action)
+            .font(.subheadline)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(selected ? Color.accentColor : Color.gray.opacity(0.15))
+            .foregroundColor(selected ? .white : .primary)
+            .cornerRadius(16)
+    }
+
+    private func filterChip(label: String, onClear: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+            Button {
+                onClear()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
         }
         .font(.subheadline)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(selected ? Color.accentColor : Color.gray.opacity(0.15))
-        .foregroundColor(selected ? .white : .primary)
+        .background(Color.accentColor.opacity(0.15))
+        .foregroundColor(.primary)
         .cornerRadius(16)
     }
 
@@ -343,8 +456,15 @@ struct WallpaperListView: View {
             let result = try await HaoAPI.fetchWallpapers(
                 page: targetPage,
                 sortType: sortType,
-                wpType: kind.wpType,
-                typeId: selectedTypeId
+                wpType: query.kind.wpType,
+                typeId: activeFilter.typeId,
+                lbName: activeFilter.lbName,
+                colorId: activeFilter.colorId,
+                category: activeFilter.category,
+                color: activeFilter.color,
+                mood: activeFilter.mood,
+                layout: activeFilter.layout,
+                isFavorites: activeFilter.isFavorites
             )
             guard id == loadID, !Task.isCancelled else { return }
             if reset {
@@ -354,6 +474,7 @@ struct WallpaperListView: View {
             }
             page = targetPage
             totalPages = result.pages ?? targetPage
+            await refreshServerFavorited(for: result.list, id: id)
         } catch is CancellationError {
             return
         } catch let error as APIError {
@@ -375,6 +496,19 @@ struct WallpaperListView: View {
             } else {
                 loadMoreError = error.localizedDescription
             }
+        }
+    }
+
+    /// 登录时每页加载成功后查一次本页的服务端收藏态；失败静默跳过。
+    private func refreshServerFavorited(for pageItems: [WallpaperItem], id: Int) async {
+        guard authStore.isLoggedIn else { return }
+        let ids = pageItems.map(\.wtId)
+        guard !ids.isEmpty else { return }
+        guard let states = try? await HaoAPI.fetchViewerWallpaperStates(ids: ids),
+              id == loadID, !Task.isCancelled
+        else { return }
+        for (wtId, favorited) in states {
+            serverFavorited[wtId] = favorited
         }
     }
 }

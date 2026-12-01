@@ -1,12 +1,15 @@
 import SwiftUI
 
 /// 搜索页：输入框调 selSearchList 拿联想词列表展示，点词调列表（lbName），
-/// 结果用和宽屏一样的 2 列网格展示；无结果时空态 + 去原站搜按钮。
+/// 结果用和宽屏一样的 2 列网格展示。
 ///
 /// 注意：实测 wallpaperList 传 search:"猫" 返回 0 条、lbName:"猫" 也返回 0 条，
 /// 所以搜索不假装精确：联想词可能搜不到结果，有结果就展示，没有就显示空态。
+/// 无结果和接口格式变化都是原生提示，不跳原站。
 struct SearchView: View {
-    @State private var keyword = ""
+    let initialKeyword: String?
+
+    @State private var keyword: String
     @State private var suggestions: [String] = []
     @State private var results: [WallpaperItem] = []
     @State private var hasSearched = false
@@ -17,7 +20,6 @@ struct SearchView: View {
     @State private var isLoadingMore = false
     @State private var errorMessage: String? = nil
     @State private var formatChanged = false
-    @State private var showSite = false
     @State private var suggestTask: Task<Void, Never>? = nil
     /// 搜索范围：1 宽屏、2 竖屏（跟原站一样按页搜）。
     /// 注意：wpType 传 "1,2,3,4,5,6" 这种组合值时站方会忽略搜索词、
@@ -26,6 +28,11 @@ struct SearchView: View {
     /// 当前搜索任务：新搜索取消上一次没跑完的，点了就有反应。
     @State private var searchTask: Task<Void, Never>? = nil
     @State private var searchID = 0
+
+    init(initialKeyword: String? = nil) {
+        self.initialKeyword = initialKeyword
+        _keyword = State(initialValue: initialKeyword ?? "")
+    }
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -95,8 +102,14 @@ struct SearchView: View {
             }
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showSite) {
-                WebViewSheet(url: URL(string: "https://haowallpaper.com/homeView")!, title: "原站搜索")
+            .task {
+                // 带初始词进来时自动搜一次。
+                if let initialKeyword {
+                    let term = initialKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !term.isEmpty {
+                        requestSearch(term: term, reset: true)
+                    }
+                }
             }
         }
     }
@@ -189,17 +202,10 @@ struct SearchView: View {
             Image(systemName: "magnifyingglass")
                 .font(.largeTitle)
                 .foregroundColor(.secondary)
-            Text("没有找到相关壁纸")
-                .foregroundColor(.secondary)
-            Text("站方按标签匹配，部分词可能搜不到结果，可以去原站搜。")
-                .font(.caption)
+            Text("没有找到相关壁纸，站方按标签匹配，部分词可能搜不到结果")
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
-            Button("去原站搜") {
-                showSite = true
-            }
-            .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -228,12 +234,16 @@ struct SearchView: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
                 .foregroundColor(.orange)
-            Text("接口格式变了，请用原站浏览")
+            Text("接口格式变了，请等新版")
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
                 .padding(.horizontal)
-            Button("去原站搜") {
-                showSite = true
+            Button("重试") {
+                if let activeTerm {
+                    requestSearch(term: activeTerm, reset: true)
+                } else {
+                    formatChanged = false
+                }
             }
             .buttonStyle(.borderedProminent)
         }

@@ -1,5 +1,5 @@
 import SwiftUI
-import WebKit
+import CoreImage
 
 /// 微信扫码登录（2026-12-01 查站方 JS 确认的流程，不用再跳去原站网页）：
 ///
@@ -9,8 +9,8 @@ import WebKit
 /// `GET /link/app/appUser/stateLogin`（加密参数 {"state": uuid}），
 /// 拿到用户信息 {code, userName, userImg, userBrief, token} 就算登录成功。
 ///
-/// 二维码直接在 App 里显示，扫完不用跳转、不用复制链接；
-/// 登录成功后自动关掉本页，调用方继续干它刚才要干的事
+/// 二维码由 CoreImage 在本地生成、直接在 App 里显示，扫完不用跳转、
+/// 不用复制链接；登录成功后自动关掉本页，调用方继续干它刚才要干的事
 ///（比如详情页点下载原图：登录成功后直接接着下载原图）。
 struct WeChatLoginView: View {
     @EnvironmentObject private var authStore: AuthStore
@@ -24,6 +24,8 @@ struct WeChatLoginView: View {
     @State private var statusText = "正在加载二维码…"
     @State private var isExpired = false
     @State private var didSucceed = false
+
+    private static let qrContext = CIContext()
 
     private var qrURL: URL {
         // 站方 WxLogin 的参数（CKwXNI4h.js 的 J() 里写死的）：
@@ -41,6 +43,23 @@ struct WeChatLoginView: View {
             URLQueryItem(name: "self_redirect", value: "true"),
         ]
         return components.url!
+    }
+
+    /// 本地生成二维码：CIQRCodeGenerator，纠错等级 M，
+    /// 按目标尺寸放大后转 UIImage。
+    private var qrImage: UIImage? {
+        guard let data = qrURL.absoluteString.data(using: .utf8),
+              let filter = CIFilter(name: "CIQRCodeGenerator")
+        else { return nil }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scale = 260 / output.extent.width
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cgImage = Self.qrContext.createCGImage(scaled, from: scaled.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 
     var body: some View {
@@ -64,18 +83,26 @@ struct WeChatLoginView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 300)
                 } else {
-                    QRWebView(
-                        url: qrURL,
-                        onUserDataCookie: { value in
-                            // 兜底：扫码确认后微信会往回调地址跳，回调接口可能
-                            // 直接把 userData cookie 写进这个 WebView。
-                            if authStore.applyUserDataCookie(value) {
-                                succeed()
+                    if let qrImage {
+                        Image(uiImage: qrImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 260, height: 260)
+                            .cornerRadius(12)
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.largeTitle)
+                                .foregroundColor(.secondary)
+                            Text("二维码生成失败，请点刷新重试")
+                                .foregroundColor(.secondary)
+                            Button("刷新") {
+                                refresh()
                             }
+                            .buttonStyle(.borderedProminent)
                         }
-                    )
-                    .frame(height: 320)
-                    .cornerRadius(12)
+                        .frame(width: 260, height: 320)
+                    }
                     Text(statusText)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
@@ -171,46 +198,5 @@ struct WeChatLoginView: View {
         isExpired = false
         statusText = "正在加载二维码…"
         Task { await poll() }
-    }
-}
-
-/// 只显示二维码页的 WKWebView（不带登录页那套导航）。
-private struct QRWebView: UIViewRepresentable {
-    let url: URL
-    var onUserDataCookie: ((String) -> Void)?
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onUserDataCookie: onUserDataCookie)
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        return webView
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        if uiView.url != url {
-            uiView.load(URLRequest(url: url))
-        }
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let onUserDataCookie: ((String) -> Void)?
-
-        init(onUserDataCookie: ((String) -> Void)?) {
-            self.onUserDataCookie = onUserDataCookie
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let onUserDataCookie else { return }
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                if let cookie = cookies.first(where: { $0.name == "userData" && !$0.value.isEmpty }) {
-                    onUserDataCookie(cookie.value)
-                }
-            }
-        }
     }
 }
