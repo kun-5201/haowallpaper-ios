@@ -16,6 +16,7 @@ struct WallpaperListView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String? = nil
+    @State private var loadMoreFailed = false
     @State private var formatChanged = false
     @State private var showSite = false
 
@@ -103,11 +104,13 @@ struct WallpaperListView: View {
                 }
             }
             .padding()
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .padding(.bottom)
+            if loadMoreFailed {
+                Button("加载失败，点按重试") {
+                    Task { await load(reset: false) }
+                }
+                .font(.caption)
+                .foregroundColor(.red)
+                .padding(.bottom)
             }
         }
         // iOS 26 的 tab 栏是悬浮胶囊，会盖住最后一行内容；
@@ -200,30 +203,52 @@ struct WallpaperListView: View {
             isLoadingMore = true
         }
         errorMessage = nil
+        loadMoreFailed = false
         formatChanged = false
         let targetPage = reset ? 1 : page + 1
-        do {
-            let result = try await HaoAPI.fetchWallpapers(
-                page: targetPage,
-                sortType: sortType,
-                wpType: kind.wpType,
-                typeId: selectedTypeId
-            )
-            if reset {
-                items = result.list
-            } else {
-                items.append(contentsOf: result.list)
+        // 400 这类偶发失败（站方限流/抖动）先重试 2 次再报错：
+        // 真机上翻到第 2 页曾报过一次 400，但同样的请求这边实测
+        // 第 1/2/3 页都返回 200，说明不是翻页参数的问题。
+        var lastError: Error?
+        for attempt in 1...3 {
+            do {
+                let result = try await HaoAPI.fetchWallpapers(
+                    page: targetPage,
+                    sortType: sortType,
+                    wpType: kind.wpType,
+                    typeId: selectedTypeId
+                )
+                if reset {
+                    items = result.list
+                } else {
+                    items.append(contentsOf: result.list)
+                }
+                page = targetPage
+                totalPages = result.pages ?? targetPage
+                isLoading = false
+                isLoadingMore = false
+                return
+            } catch let error as APIError {
+                if case .formatChanged = error {
+                    formatChanged = true
+                    isLoading = false
+                    isLoadingMore = false
+                    return
+                }
+                lastError = error
+            } catch {
+                lastError = error
             }
-            page = targetPage
-            totalPages = result.pages ?? targetPage
-        } catch let error as APIError {
-            if case .formatChanged = error {
-                formatChanged = true
-            } else {
-                errorMessage = error.errorDescription
+            if attempt < 3 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-        } catch {
-            errorMessage = error.localizedDescription
+        }
+        if reset {
+            errorMessage = (lastError as? LocalizedError)?.errorDescription
+                ?? lastError?.localizedDescription
+        } else {
+            // 翻页失败不丢已有内容，只在底部给一个重试按钮。
+            loadMoreFailed = true
         }
         isLoading = false
         isLoadingMore = false

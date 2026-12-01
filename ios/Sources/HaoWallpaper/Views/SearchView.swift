@@ -252,33 +252,50 @@ struct SearchView: View {
         errorMessage = nil
         formatChanged = false
         let targetPage = reset ? 1 : page + 1
-        do {
-            let result = try await HaoAPI.fetchWallpapers(
-                page: targetPage,
-                sortType: 3,
-                wpType: "1,2,3,4,5,6",
-                lbName: term
-            )
-            if reset {
-                results = result.list
-            } else {
-                results.append(contentsOf: result.list)
+        // 偶发失败（站方限流/抖动）先重试 2 次再报错，见列表页同款处理。
+        var lastError: Error?
+        for attempt in 1...3 {
+            do {
+                let result = try await HaoAPI.fetchWallpapers(
+                    page: targetPage,
+                    sortType: 3,
+                    wpType: "1,2,3,4,5,6",
+                    lbName: term
+                )
+                if reset {
+                    results = result.list
+                } else {
+                    results.append(contentsOf: result.list)
+                }
+                page = targetPage
+                totalPages = result.pages ?? targetPage
+                activeTerm = term
+                hasSearched = true
+                isSearching = false
+                isLoadingMore = false
+                return
+            } catch let error as APIError {
+                if case .formatChanged = error {
+                    formatChanged = true
+                    isSearching = false
+                    isLoadingMore = false
+                    if reset { hasSearched = true }
+                    return
+                }
+                lastError = error
+            } catch {
+                lastError = error
             }
-            page = targetPage
-            totalPages = result.pages ?? targetPage
-            activeTerm = term
-            hasSearched = true
-        } catch let error as APIError {
-            if case .formatChanged = error {
-                formatChanged = true
-            } else {
-                errorMessage = error.errorDescription
+            if attempt < 3 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-            if reset { hasSearched = true }
-        } catch {
-            errorMessage = error.localizedDescription
-            if reset { hasSearched = true }
         }
+        if let apiError = lastError as? APIError {
+            errorMessage = apiError.errorDescription
+        } else {
+            errorMessage = lastError?.localizedDescription
+        }
+        if reset { hasSearched = true }
         isSearching = false
         isLoadingMore = false
     }

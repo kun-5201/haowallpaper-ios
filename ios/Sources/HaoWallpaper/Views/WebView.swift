@@ -21,7 +21,7 @@ struct WebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.javaScriptCanOpenWindowsAutomatically = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -36,10 +36,11 @@ struct WebView: UIViewRepresentable {
 
     /// 清掉登录 cookie（退出登录用）。
     static func clearLoginCookies() {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        store.getAllCookies { cookies in
+        Task {
+            let store = WKWebsiteDataStore.default().httpCookieStore
+            let cookies = await store.getAllCookies()
             for cookie in cookies where cookie.name == "userData" {
-                store.deleteCookie(cookie)
+                await store.deleteCookie(cookie)
             }
         }
     }
@@ -53,7 +54,8 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let onUserDataCookie else { return }
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            Task {
+                let cookies = await webView.configuration.websiteDataStore.httpCookieStore.getAllCookies()
                 if let cookie = cookies.first(where: { $0.name == "userData" && !$0.value.isEmpty }) {
                     onUserDataCookie(cookie.value)
                 }
@@ -97,11 +99,11 @@ struct WebView: UIViewRepresentable {
 
         private func topViewController(from view: UIView) -> UIViewController? {
             var responder: UIResponder? = view
-            while let responder {
-                if let viewController = responder as? UIViewController {
+            while let current = responder {
+                if let viewController = current as? UIViewController {
                     return viewController
                 }
-                responder = responder.next
+                responder = current.next
             }
             return nil
         }
