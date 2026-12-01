@@ -16,9 +16,16 @@ struct WallpaperListView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String? = nil
-    @State private var loadMoreFailed = false
+    @State private var loadMoreError: String? = nil
     @State private var formatChanged = false
     @State private var showSite = false
+    @State private var showPageJump = false
+    @State private var jumpText = ""
+    /// 当前加载任务：点分类/排序/翻页时取消上一次没跑完的加载、立刻开始新的，
+    /// 点了就有反应，不会因为上一次加载还没回来就把这次点按悄悄丢掉。
+    @State private var loadTask: Task<Void, Never>? = nil
+    /// 加载序号：只有最新一次加载能改列表、清 loading 标志，旧的回来也作废。
+    @State private var loadID = 0
 
     private var hasMore: Bool { page < totalPages }
 
@@ -35,7 +42,7 @@ struct WallpaperListView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .onChange(of: sortType) { _ in
-                    Task { await load(reset: true) }
+                    requestLoad(reset: true)
                 }
 
                 // 分类 chips 横向滚动
@@ -73,7 +80,7 @@ struct WallpaperListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 await appState.loadCategoriesIfNeeded()
-                await load(reset: true)
+                await runLoad(reset: true)
             }
             .sheet(isPresented: $showSite) {
                 WebViewSheet(url: URL(string: "https://haowallpaper.com")!, title: "哲风壁纸官网")
@@ -93,7 +100,7 @@ struct WallpaperListView: View {
                     .buttonStyle(.plain)
                     .onAppear {
                         if item == items.last {
-                            Task { await load(reset: false) }
+                            requestLoad(reset: false)
                         }
                     }
                 }
@@ -104,26 +111,112 @@ struct WallpaperListView: View {
                 }
             }
             .padding()
-            if loadMoreFailed {
-                Button("加载失败，点按重试") {
-                    Task { await load(reset: false) }
+            if let loadMoreError {
+                Button("加载失败（\(loadMoreError)），点按重试") {
+                    requestLoad(reset: false)
                 }
                 .font(.caption)
                 .foregroundColor(.red)
                 .padding(.bottom)
             }
         }
-        // iOS 26 的 tab 栏是悬浮胶囊，会盖住最后一行内容；
-        // 底部留出 88pt，最后一行才能完全滑到它上面。
+        // 底部翻页栏（跟原站一样自己选页）：上一页 / 当前页 / 下一页，
+        // 点页码可以输入任意页跳转；再留 88pt，避开 iOS 26 悬浮 tab 栏。
         .safeAreaInset(edge: .bottom) {
-            Color.clear.frame(height: 88)
+            VStack(spacing: 0) {
+                pageBar
+                Color.clear.frame(height: 88)
+            }
         }
         .refreshable {
-            await load(reset: true)
+            await runLoad(reset: true)
         }
         .navigationDestination(for: WallpaperItem.self) { item in
             DetailView(item: item)
         }
+        .sheet(isPresented: $showPageJump) {
+            pageJumpSheet
+        }
+    }
+
+    /// 底部翻页栏：上一页 / 第 X 页 / 共 Y 页 / 下一页。
+    private var pageBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                requestLoadPage(page - 1, reset: true)
+            } label: {
+                Label("上一页", systemImage: "chevron.left")
+            }
+            .disabled(page <= 1 || isLoading || isLoadingMore)
+
+            Button("第 \(page) 页 / 共 \(totalPages) 页") {
+                jumpText = String(page)
+                showPageJump = true
+            }
+            .font(.subheadline)
+
+            Button {
+                requestLoadPage(page + 1, reset: true)
+            } label: {
+                Label("下一页", systemImage: "chevron.right")
+            }
+            .disabled(!hasMore || isLoading || isLoadingMore)
+        }
+        .font(.subheadline)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    /// 跳页弹窗：输入页码跳转，常用页码点一下就跳。
+    private var pageJumpSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("共 \(totalPages) 页，输入页码跳转")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                HStack {
+                    TextField("页码", text: $jumpText)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                    Button("跳转") {
+                        jumpToPage()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(Int(jumpText) == nil)
+                }
+                Text("常用页码")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                let quickPages = [1, 5, 10, 50, 100, 500, 1000, 2000].filter { $0 <= totalPages }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64))], spacing: 10) {
+                    ForEach(quickPages, id: \.self) { number in
+                        Button("第 \(number) 页") {
+                            jumpText = String(number)
+                            jumpToPage()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("跳到指定页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("取消") { showPageJump = false }
+                }
+            }
+        }
+    }
+
+    private func jumpToPage() {
+        guard let number = Int(jumpText),
+              number >= 1, number <= totalPages
+        else { return }
+        showPageJump = false
+        requestLoadPage(number, reset: true)
     }
 
     private var emptyView: some View {
@@ -134,7 +227,7 @@ struct WallpaperListView: View {
             Text("暂无壁纸")
                 .foregroundColor(.secondary)
             Button("重新加载") {
-                Task { await load(reset: true) }
+                requestLoad(reset: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -150,7 +243,7 @@ struct WallpaperListView: View {
                 .foregroundColor(.secondary)
                 .padding(.horizontal)
             Button("重试") {
-                Task { await load(reset: true) }
+                requestLoad(reset: true)
             }
             .buttonStyle(.borderedProminent)
         }
@@ -171,7 +264,7 @@ struct WallpaperListView: View {
             }
             .buttonStyle(.borderedProminent)
             Button("重试") {
-                Task { await load(reset: true) }
+                requestLoad(reset: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -182,7 +275,7 @@ struct WallpaperListView: View {
         return Button(title) {
             guard selectedTypeId != typeId else { return }
             selectedTypeId = typeId
-            Task { await load(reset: true) }
+            requestLoad(reset: true)
         }
         .font(.subheadline)
         .padding(.horizontal, 14)
@@ -194,63 +287,86 @@ struct WallpaperListView: View {
 
     // MARK: - 加载
 
-    private func load(reset: Bool) async {
+    /// 点按入口（分类/排序/翻页/重试都走这里）：取消上一次没跑完的加载，
+    /// 立刻开始新的——点了就有反应，不会悄悄丢掉点按。
+    private func requestLoad(reset: Bool) {
+        requestLoadPage(reset ? 1 : page + 1, reset: reset)
+    }
+
+    /// 点按入口（跳页/上一页/下一页）：同上，指定目标页。
+    private func requestLoadPage(_ targetPage: Int, reset: Bool) {
+        loadTask?.cancel()
+        loadID += 1
+        let id = loadID
+        loadTask = Task { await loadPage(targetPage, reset: reset, id: id) }
+    }
+
+    /// 下拉刷新 / 首次加载用：跟上面同一套取消逻辑，但要等它跑完
+    ///（刷新转圈、首次加载都靠这个 await 结束）。
+    private func runLoad(reset: Bool) async {
+        loadTask?.cancel()
+        loadID += 1
+        let id = loadID
+        let task = Task { await loadPage(reset ? 1 : page + 1, reset: reset, id: id) }
+        loadTask = task
+        await task.value
+    }
+
+    private func loadPage(_ targetPage: Int, reset: Bool, id: Int) async {
         if reset {
-            guard !isLoading else { return }
             isLoading = true
         } else {
-            guard !isLoadingMore, hasMore, !isLoading else { return }
+            guard hasMore else { return }
             isLoadingMore = true
         }
-        errorMessage = nil
-        loadMoreFailed = false
-        formatChanged = false
-        let targetPage = reset ? 1 : page + 1
-        // 400 这类偶发失败（站方限流/抖动）先重试 2 次再报错：
-        // 真机上翻到第 2 页曾报过一次 400，但同样的请求这边实测
-        // 第 1/2/3 页都返回 200，说明不是翻页参数的问题。
-        var lastError: Error?
-        for attempt in 1...3 {
-            do {
-                let result = try await HaoAPI.fetchWallpapers(
-                    page: targetPage,
-                    sortType: sortType,
-                    wpType: kind.wpType,
-                    typeId: selectedTypeId
-                )
-                if reset {
-                    items = result.list
-                } else {
-                    items.append(contentsOf: result.list)
-                }
-                page = targetPage
-                totalPages = result.pages ?? targetPage
+        defer {
+            // 只有最新一次加载能清标志；被取消的旧加载回来也不许清。
+            if id == loadID {
                 isLoading = false
                 isLoadingMore = false
+            }
+        }
+        errorMessage = nil
+        loadMoreError = nil
+        formatChanged = false
+        // 400/429 这类站方限流在 fetchEncrypted 里已经退避重试过，
+        // 这里只调一次，失败就如实报错、不连着重试，避免越限越狠。
+        do {
+            let result = try await HaoAPI.fetchWallpapers(
+                page: targetPage,
+                sortType: sortType,
+                wpType: kind.wpType,
+                typeId: selectedTypeId
+            )
+            guard id == loadID, !Task.isCancelled else { return }
+            if reset {
+                items = result.list
+            } else {
+                items.append(contentsOf: result.list)
+            }
+            page = targetPage
+            totalPages = result.pages ?? targetPage
+        } catch is CancellationError {
+            return
+        } catch let error as APIError {
+            guard id == loadID, !Task.isCancelled else { return }
+            if case .formatChanged = error {
+                formatChanged = true
                 return
-            } catch let error as APIError {
-                if case .formatChanged = error {
-                    formatChanged = true
-                    isLoading = false
-                    isLoadingMore = false
-                    return
-                }
-                lastError = error
-            } catch {
-                lastError = error
             }
-            if attempt < 3 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if reset {
+                errorMessage = error.errorDescription
+            } else {
+                // 翻页失败不丢已有内容，只在底部给一个带真实原因的重试按钮。
+                loadMoreError = error.errorDescription
+            }
+        } catch {
+            guard id == loadID, !Task.isCancelled else { return }
+            if reset {
+                errorMessage = error.localizedDescription
+            } else {
+                loadMoreError = error.localizedDescription
             }
         }
-        if reset {
-            errorMessage = (lastError as? LocalizedError)?.errorDescription
-                ?? lastError?.localizedDescription
-        } else {
-            // 翻页失败不丢已有内容，只在底部给一个重试按钮。
-            loadMoreFailed = true
-        }
-        isLoading = false
-        isLoadingMore = false
     }
 }

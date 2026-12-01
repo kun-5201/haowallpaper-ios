@@ -13,6 +13,7 @@ struct DetailView: View {
     @EnvironmentObject private var authStore: AuthStore
 
     @State private var showSite = false
+    @State private var showLogin = false
     @State private var alertText: String? = nil
     @State private var isSaving = false
     @State private var isDownloadingOriginal = false
@@ -87,7 +88,7 @@ struct DetailView: View {
                         .buttonStyle(.bordered)
                         .disabled(isDownloadingOriginal)
                         if !authStore.isLoggedIn {
-                            Text("原站只支持微信扫码登录：点此按钮打开原站，点右上角登录、微信扫一扫，登录成功后 App 自动读取登录状态。")
+                            Text("原站只支持微信扫码登录：点此按钮弹出二维码，微信扫一扫，登录成功后直接下载原图，不用跳转、不用复制链接。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -139,6 +140,12 @@ struct DetailView: View {
                     _ = authStore.applyUserDataCookie(value)
                 }
             )
+        }
+        .sheet(isPresented: $showLogin) {
+            WeChatLoginView {
+                // 登录成功：直接接着下载原图，不用再点一次、不用跳转。
+                Task { await downloadOriginal() }
+            }
         }
         .alert("提示",
                isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } }),
@@ -250,15 +257,18 @@ struct DetailView: View {
 
     // MARK: - 保存
 
-    /// 下载原图：未登录时打开原站让用户微信扫码登录（登录成功后 App
-    /// 自动从网页 cookie 读出 token）；登录后调 getCompleteUrl 拿原图直链保存。
+    /// 下载原图：未登录时弹出 App 内微信二维码，扫码登录成功后直接接着下载；
+    /// 登录后调 getCompleteUrl 拿站方给的原图直链（dw1.haowallpaper.com 的
+    /// 一次性签名链接，5 分钟过期），拿到就直接下载保存到相册，
+    /// 不用复制链接、不用跳浏览器、不用 Edge。
     private func downloadOriginal() async {
         guard authStore.isLoggedIn else {
-            showSite = true
+            showLogin = true
             return
         }
         isDownloadingOriginal = true
         defer { isDownloadingOriginal = false }
+        // 429/400 限流在 fetchOriginalURL 里已经退避重试过，这里只调一次。
         do {
             switch try await HaoAPI.fetchOriginalURL(wtId: item.wtId) {
             case .url(let url):
@@ -271,12 +281,16 @@ struct DetailView: View {
             case .queued:
                 alertText = "原图正在准备中，稍后再试一次"
             }
-        } catch APIError.notLoggedIn {
-            WebView.clearLoginCookies()
-            authStore.logout()
-            alertText = "登录已过期，请在「我的」页重新登录"
+        } catch let error as APIError {
+            if case .notLoggedIn = error {
+                WebView.clearLoginCookies()
+                authStore.logout()
+                alertText = "登录已过期，请在「我的」页重新登录"
+            } else {
+                alertText = error.errorDescription
+            }
         } catch {
-            alertText = (error as? LocalizedError)?.errorDescription ?? "原图下载失败：\(error.localizedDescription)"
+            alertText = "原图下载失败：\(error.localizedDescription)"
         }
     }
 

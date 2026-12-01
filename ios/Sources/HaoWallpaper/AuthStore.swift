@@ -35,6 +35,19 @@ final class AuthStore: ObservableObject {
         userImg = defaults.string(forKey: Keys.userImg)
         userCode = defaults.string(forKey: Keys.userCode)
         HaoAPI.authToken = token
+        HaoAPI.userCode = userCode
+    }
+
+    /// 从扫码登录轮询拿到的用户信息直接保存（跟读 cookie 一个效果）。
+    func apply(_ user: LoginUserData) {
+        guard let token = user.token, !token.isEmpty else { return }
+        self.token = token
+        userName = user.userName
+        userImg = user.userImg
+        userCode = user.code
+        HaoAPI.authToken = token
+        HaoAPI.userCode = user.code
+        persist()
     }
 
     /// 从 WebView 的 userData cookie 值解析登录信息；解析失败返回 false。
@@ -50,6 +63,7 @@ final class AuthStore: ObservableObject {
         userImg = json["userImg"] as? String
         userCode = json["code"] as? String
         HaoAPI.authToken = token
+        HaoAPI.userCode = userCode
         persist()
         return true
     }
@@ -61,6 +75,7 @@ final class AuthStore: ObservableObject {
         userImg = nil
         userCode = nil
         HaoAPI.authToken = nil
+        HaoAPI.userCode = nil
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Keys.token)
         defaults.removeObject(forKey: Keys.userName)

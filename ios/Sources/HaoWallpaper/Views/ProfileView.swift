@@ -6,6 +6,7 @@ struct ProfileView: View {
     @EnvironmentObject private var authStore: AuthStore
 
     @State private var showSite = false
+    @State private var showLogin = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 10),
@@ -64,7 +65,7 @@ struct ProfileView: View {
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                             Button {
-                                showSite = true
+                                showLogin = true
                             } label: {
                                 Label("登录（微信扫码）", systemImage: "qrcode")
                                     .frame(maxWidth: .infinity)
@@ -97,7 +98,7 @@ struct ProfileView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于")
                             .font(.headline)
-                        infoRow(label: "版本", value: "1.0.1（build 2）")
+                        infoRow(label: "版本", value: "1.0.2（build 3）")
                         infoRow(label: "Commit", value: BuildInfo.shortCommit)
                         infoRow(label: "构建号", value: BuildInfo.build)
                         infoRow(label: "构建日期", value: BuildInfo.date)
@@ -143,6 +144,9 @@ struct ProfileView: View {
                         _ = authStore.applyUserDataCookie(value)
                     }
                 )
+            }
+            .sheet(isPresented: $showLogin) {
+                WeChatLoginView()
             }
         }
     }

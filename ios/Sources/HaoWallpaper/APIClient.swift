@@ -18,6 +18,9 @@ enum APIError: LocalizedError {
         case .network(let error):
             return "网络请求失败：\(error.localizedDescription)"
         case .httpStatus(let code):
+            if code == 429 {
+                return "请求过于频繁（429），请稍后再试"
+            }
             return "服务器返回异常状态码 \(code)"
         case .emptyData:
             return "服务器返回了空数据"
@@ -38,6 +41,27 @@ enum APIError: LocalizedError {
 }
 
 /// haowallpaper.com 接口客户端（2026-11-30 实测验证，匿名可用）。
+/// 站方接口请求节流（2026-12-01 查站方 JS `l6-GYTQ3.js` 确认）：
+/// 站方自己的客户端把接口请求串行化、两次请求之间至少隔 1300ms
+///（`Do` 包装器 + `po=1300`），429 时等 1500ms 再试一次。
+/// App 之前是失败就 1 秒 1 次连着重试 3 次，用户手机上 5G 共享 IP
+/// 很容易被站方限流（400/429），越重试越限流。
+/// 现在照着站方做：所有 /link 接口请求都先过这个节流器，
+/// 两次请求至少隔 1.3 秒；400/429 在 fetchEncrypted 里退避重试。
+actor APIThrottle {
+    static let shared = APIThrottle()
+    private var lastStart: Date = .distantPast
+
+    func waitForTurn() async {
+        let now = Date()
+        let earliest = lastStart.addingTimeInterval(1.3)
+        if now < earliest {
+            try? await Task.sleep(nanoseconds: UInt64(earliest.timeIntervalSince(now) * 1_000_000_000))
+        }
+        lastStart = Date()
+    }
+}
+
 enum HaoAPI {
     static let siteBase = "https://haowallpaper.com"
     static let apiBase = "https://haowallpaper.com/link"
@@ -46,6 +70,78 @@ enum HaoAPI {
     /// 登录后的 token（站方 userData cookie 里的 token）：有就用它，
     /// 没有就用匿名 ack_ token。由 AuthStore 在登录/退出/启动时同步。
     static var authToken: String?
+    /// 登录后的用户 code（userData 里的 code）：x-hw-trace 签名里当 userId 用。
+    /// 由 AuthStore 同步。
+    static var userCode: String?
+
+    /// 扫码登录轮询结果。
+    enum LoginPollResult {
+        /// 还没扫码 / 还没确认，继续轮询。
+        case pending
+        /// 已扫码确认，站方返回了用户信息。
+        case loggedIn(LoginUserData)
+    }
+
+    /// 扫码登录状态轮询（2026-12-01 查站方 JS `BgXiOkwf.js` 确认的流程）：
+    /// App 自己生成一个 state（uuid）拼进微信 qrconnect 链接，用户扫码确认后，
+    /// 站方把登录结果挂在这个 state 上；App 每 2 秒调一次
+    /// GET /app/appUser/stateLogin（加密参数 {"state": uuid}）来问。
+    /// 还没登录时服务端返回 data 为空；登录后 data 解出来就是用户信息
+    /// {code, userName, userImg, userBrief, token}（站方 `Mt()` 最多拆 3 层 data）。
+    /// 429（站方限流）会抛出来，调用方等久一点再问；其他失败都当作还没登录。
+    static func pollLoginState(state: String) async throws -> LoginPollResult {
+        var components = URLComponents(string: apiBase + "/app/appUser/stateLogin")!
+        components.queryItems = try encryptedQueryItems(plainJSON: ["state": state])
+        guard let url = components.url else { throw APIError.invalidResponse }
+        await APIThrottle.shared.waitForTurn()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
+        } catch {
+            throw APIError.network(error)
+        }
+        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.invalidResponse
+        }
+        let status = (json["status"] as? Int) ?? Int(json["status"] as? String ?? "")
+        if let status, status == 305 {
+            throw APIError.serverError((json["msg"] as? String) ?? "登录已失效，请重新扫码")
+        }
+        guard status == 200 else { return .pending }
+        guard let cipherText = json["data"] as? String, !cipherText.isEmpty else {
+            return .pending
+        }
+        if cipherText.hasPrefix("hwa1.") { throw APIError.formatChanged }
+        guard let plainJSON = HaoCrypto.decryptBase64(cipherText),
+              let plainData = plainJSON.data(using: .utf8),
+              var current = try? JSONSerialization.jsonObject(with: plainData) else {
+            return .pending
+        }
+        // 站方 Mt()：最多拆 3 层 data，直到拿到带 token 的对象。
+        for _ in 0..<3 {
+            guard let dict = current as? [String: Any] else { return .pending }
+            if let token = dict["token"] as? String, !token.isEmpty {
+                let userData = try? JSONDecoder().decode(LoginUserData.self, from: plainData)
+                if let userData {
+                    return .loggedIn(userData)
+                }
+                // 解码失败时手动拼一个（字段可能缺失）。
+                return .loggedIn(LoginUserData(
+                    code: dict["code"] as? String,
+                    userName: dict["userName"] as? String,
+                    userImg: dict["userImg"] as? String,
+                    userBrief: dict["userBrief"] as? String,
+                    token: token
+                ))
+            }
+            guard let next = dict["data"] else { return .pending }
+            current = next
+        }
+        return .pending
+    }
 
     /// 匿名 token：ack_<毫秒时间戳><0~999999999 随机数>，每次请求新生成一个。
     static func anonymousToken() -> String {
@@ -83,33 +179,45 @@ enum HaoAPI {
             components.queryItems = try encryptedQueryItems(plainJSON: plainJSON)
         }
         guard let url = components.url else { throw APIError.invalidResponse }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
-        } catch {
-            throw APIError.network(error)
-        }
-        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-        guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
-        let envelope: EncryptedEnvelope
-        do {
-            envelope = try JSONDecoder().decode(EncryptedEnvelope.self, from: data)
-        } catch {
-            throw APIError.invalidResponse
-        }
-        guard envelope.status == 200 else {
-            throw APIError.serverError(envelope.msg ?? "")
-        }
-        guard let cipherText = envelope.data, !cipherText.isEmpty else { throw APIError.emptyData }
-        if cipherText.hasPrefix("hwa1.") { throw APIError.formatChanged }
-        guard let plainJSON = HaoCrypto.decryptBase64(cipherText),
-              let plainData = plainJSON.data(using: .utf8)
-        else { throw APIError.decryptFailed }
-        do {
-            return try JSONDecoder().decode(T.self, from: plainData)
-        } catch {
-            throw APIError.invalidResponse
+        // 429/400 很可能是站方限流（真机上同样的请求这边实测一直返回 200，
+        // 说明不是参数问题）：退避重试，最多 3 次（2 秒、4 秒）。
+        // 调用方不再自己连着重试，避免重试风暴越限越狠。
+        await APIThrottle.shared.waitForTurn()
+        var attempts = 0
+        while true {
+            attempts += 1
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
+            } catch {
+                throw APIError.network(error)
+            }
+            guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            if (httpResponse.statusCode == 429 || httpResponse.statusCode == 400), attempts < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                continue
+            }
+            guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
+            let envelope: EncryptedEnvelope
+            do {
+                envelope = try JSONDecoder().decode(EncryptedEnvelope.self, from: data)
+            } catch {
+                throw APIError.invalidResponse
+            }
+            guard envelope.status == 200 else {
+                throw APIError.serverError(envelope.msg ?? "")
+            }
+            guard let cipherText = envelope.data, !cipherText.isEmpty else { throw APIError.emptyData }
+            if cipherText.hasPrefix("hwa1.") { throw APIError.formatChanged }
+            guard let plainJSON = HaoCrypto.decryptBase64(cipherText),
+                  let plainData = plainJSON.data(using: .utf8)
+            else { throw APIError.decryptFailed }
+            do {
+                return try JSONDecoder().decode(T.self, from: plainData)
+            } catch {
+                throw APIError.invalidResponse
+            }
         }
     }
 
@@ -165,23 +273,32 @@ enum HaoAPI {
         var components = URLComponents(string: apiBase + "/pc/wallpaper/selSearchList")!
         components.queryItems = [URLQueryItem(name: "search", value: keyword)]
         guard let url = components.url else { throw APIError.invalidResponse }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
-        } catch {
-            throw APIError.network(error)
-        }
-        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-        guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
-        do {
-            let envelope = try JSONDecoder().decode(SuggestionEnvelope.self, from: data)
-            guard envelope.status == 200 else { throw APIError.serverError(envelope.msg ?? "") }
-            return envelope.data ?? []
-        } catch let error as APIError {
-            throw error
-        } catch {
-            throw APIError.invalidResponse
+        await APIThrottle.shared.waitForTurn()
+        var attempts = 0
+        while true {
+            attempts += 1
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
+            } catch {
+                throw APIError.network(error)
+            }
+            guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            if (httpResponse.statusCode == 429 || httpResponse.statusCode == 400), attempts < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                continue
+            }
+            guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
+            do {
+                let envelope = try JSONDecoder().decode(SuggestionEnvelope.self, from: data)
+                guard envelope.status == 200 else { throw APIError.serverError(envelope.msg ?? "") }
+                return envelope.data ?? []
+            } catch let error as APIError {
+                throw error
+            } catch {
+                throw APIError.invalidResponse
+            }
         }
     }
 
@@ -198,12 +315,29 @@ enum HaoAPI {
         guard let url = URL(string: apiBase + "/common/file/getCompleteUrl/\(wtId)") else {
             throw APIError.invalidResponse
         }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
-        } catch {
-            throw APIError.network(error)
+        // 站方调这个接口除了 token 头，还带 x-hw-trace 签名头（见 DownloadTrace）。
+        var request = makeRequest(url: url)
+        if let trace = DownloadTrace.headerValue(userCode: userCode ?? "", wallpaperId: wtId, trigger: 1) {
+            request.setValue(trace, forHTTPHeaderField: "x-hw-trace")
+        }
+        // 429/400 站方限流：退避重试（2 秒、4 秒），最多 3 次。
+        await APIThrottle.shared.waitForTurn()
+        var data = Data()
+        var response: URLResponse = URLResponse()
+        var attempts = 0
+        while true {
+            attempts += 1
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                throw APIError.network(error)
+            }
+            guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            if (httpResponse.statusCode == 429 || httpResponse.statusCode == 400), attempts < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                continue
+            }
+            break
         }
         guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         switch httpResponse.statusCode {

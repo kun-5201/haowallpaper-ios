@@ -171,3 +171,34 @@ struct SuggestionEnvelope: Decodable {
     let msg: String?
     let data: [String]?
 }
+
+/// 登录成功后的用户信息（站方 userData cookie / stateLogin 返回的 JSON：
+/// {code, userName, userImg, userBrief, token}）。
+struct LoginUserData: Decodable {
+    var code: String?
+    var userName: String?
+    var userImg: String?
+    var userBrief: String?
+    var token: String?
+
+    enum CodingKeys: String, CodingKey {
+        case code, userName, userImg, userBrief, token
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        code = LenientDecode.string(container, forKey: .code)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        userBrief = LenientDecode.string(container, forKey: .userBrief)
+        token = LenientDecode.string(container, forKey: .token)
+    }
+
+    init(code: String?, userName: String?, userImg: String?, userBrief: String?, token: String?) {
+        self.code = code
+        self.userName = userName
+        self.userImg = userImg
+        self.userBrief = userBrief
+        self.token = token
+    }
+}

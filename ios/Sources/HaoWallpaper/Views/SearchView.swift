@@ -19,6 +19,13 @@ struct SearchView: View {
     @State private var formatChanged = false
     @State private var showSite = false
     @State private var suggestTask: Task<Void, Never>? = nil
+    /// 搜索范围：1 宽屏、2 竖屏（跟原站一样按页搜）。
+    /// 注意：wpType 传 "1,2,3,4,5,6" 这种组合值时站方会忽略搜索词、
+    /// 直接返回全部（实测 total 24000），所以搜索只能传单个 wpType。
+    @State private var searchScope = 1
+    /// 当前搜索任务：新搜索取消上一次没跑完的，点了就有反应。
+    @State private var searchTask: Task<Void, Never>? = nil
+    @State private var searchID = 0
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -39,7 +46,7 @@ struct SearchView: View {
                         .onSubmit {
                             let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !term.isEmpty else { return }
-                            Task { await search(term: term, reset: true) }
+                            requestSearch(term: term, reset: true)
                         }
                         .onChange(of: keyword) { newValue in
                             scheduleSuggestions(for: newValue)
@@ -57,7 +64,22 @@ struct SearchView: View {
                 .padding(10)
                 .background(Color.gray.opacity(0.12))
                 .cornerRadius(10)
-                .padding()
+                .padding(.horizontal)
+                .padding(.top)
+
+                // 搜索范围：跟原站一样，宽屏页只搜宽屏、竖屏页只搜竖屏。
+                Picker("搜索范围", selection: $searchScope) {
+                    Text("宽屏").tag(1)
+                    Text("竖屏").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .onChange(of: searchScope) { _ in
+                    if let activeTerm {
+                        requestSearch(term: activeTerm, reset: true)
+                    }
+                }
 
                 if formatChanged {
                     formatChangedView
@@ -92,7 +114,7 @@ struct SearchView: View {
                     ForEach(suggestions, id: \.self) { word in
                         Button(word) {
                             keyword = word
-                            Task { await search(term: word, reset: true) }
+                            requestSearch(term: word, reset: true)
                         }
                     }
                 }
@@ -132,10 +154,8 @@ struct SearchView: View {
                         .buttonStyle(.plain)
                         .onAppear {
                             if item == results.last {
-                                Task {
-                                    if let activeTerm {
-                                        await search(term: activeTerm, reset: false)
-                                    }
+                                if let activeTerm {
+                                    requestSearch(term: activeTerm, reset: false)
                                 }
                             }
                         }
@@ -155,7 +175,7 @@ struct SearchView: View {
             }
             .refreshable {
                 if let activeTerm {
-                    await search(term: activeTerm, reset: true)
+                    await runSearch(term: activeTerm, reset: true)
                 }
             }
             .navigationDestination(for: WallpaperItem.self) { item in
@@ -195,7 +215,7 @@ struct SearchView: View {
                 .padding(.horizontal)
             Button("重试") {
                 if let activeTerm {
-                    Task { await search(term: activeTerm, reset: true) }
+                    requestSearch(term: activeTerm, reset: true)
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -241,62 +261,76 @@ struct SearchView: View {
         }
     }
 
-    private func search(term: String, reset: Bool) async {
+    /// 搜索点按入口：取消上一次没跑完的搜索、立刻开始新的。
+    private func requestSearch(term: String, reset: Bool) {
+        searchTask?.cancel()
+        searchID += 1
+        let id = searchID
+        searchTask = Task {
+            await searchPage(term: term, targetPage: reset ? 1 : page + 1, reset: reset, id: id)
+        }
+    }
+
+    /// 下拉刷新用：跟上面同一套取消逻辑，但要等它跑完。
+    private func runSearch(term: String, reset: Bool) async {
+        searchTask?.cancel()
+        searchID += 1
+        let id = searchID
+        let task = Task {
+            await searchPage(term: term, targetPage: reset ? 1 : page + 1, reset: reset, id: id)
+        }
+        searchTask = task
+        await task.value
+    }
+
+    private func searchPage(term: String, targetPage: Int, reset: Bool, id: Int) async {
         if reset {
-            guard !isSearching else { return }
             isSearching = true
         } else {
-            guard !isLoadingMore, page < totalPages, !isSearching else { return }
+            guard page < totalPages else { return }
             isLoadingMore = true
+        }
+        defer {
+            if id == searchID {
+                isSearching = false
+                isLoadingMore = false
+            }
         }
         errorMessage = nil
         formatChanged = false
-        let targetPage = reset ? 1 : page + 1
-        // 偶发失败（站方限流/抖动）先重试 2 次再报错，见列表页同款处理。
-        var lastError: Error?
-        for attempt in 1...3 {
-            do {
-                let result = try await HaoAPI.fetchWallpapers(
-                    page: targetPage,
-                    sortType: 3,
-                    wpType: "1,2,3,4,5,6",
-                    lbName: term
-                )
-                if reset {
-                    results = result.list
-                } else {
-                    results.append(contentsOf: result.list)
-                }
-                page = targetPage
-                totalPages = result.pages ?? targetPage
-                activeTerm = term
-                hasSearched = true
-                isSearching = false
-                isLoadingMore = false
+        // 400/429 限流在 fetchEncrypted 里已经退避重试过，这里只调一次。
+        do {
+            let result = try await HaoAPI.fetchWallpapers(
+                page: targetPage,
+                sortType: 3,
+                wpType: String(searchScope),
+                lbName: term
+            )
+            guard id == searchID, !Task.isCancelled else { return }
+            if reset {
+                results = result.list
+            } else {
+                results.append(contentsOf: result.list)
+            }
+            page = targetPage
+            totalPages = result.pages ?? targetPage
+            activeTerm = term
+            hasSearched = true
+        } catch is CancellationError {
+            return
+        } catch let error as APIError {
+            guard id == searchID, !Task.isCancelled else { return }
+            if case .formatChanged = error {
+                formatChanged = true
+                if reset { hasSearched = true }
                 return
-            } catch let error as APIError {
-                if case .formatChanged = error {
-                    formatChanged = true
-                    isSearching = false
-                    isLoadingMore = false
-                    if reset { hasSearched = true }
-                    return
-                }
-                lastError = error
-            } catch {
-                lastError = error
             }
-            if attempt < 3 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
+            errorMessage = error.errorDescription
+            if reset { hasSearched = true }
+        } catch {
+            guard id == searchID, !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+            if reset { hasSearched = true }
         }
-        if let apiError = lastError as? APIError {
-            errorMessage = apiError.errorDescription
-        } else {
-            errorMessage = lastError?.localizedDescription
-        }
-        if reset { hasSearched = true }
-        isSearching = false
-        isLoadingMore = false
     }
 }

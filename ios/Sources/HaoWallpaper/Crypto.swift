@@ -61,4 +61,40 @@ enum HaoCrypto {
         buffer.count = numBytes
         return buffer
     }
+
+    /// HMAC-SHA256（站方 x-hw-trace 签名用）。
+    static func hmacSHA256(key: Data, message: Data) -> Data? {
+        var mac = Data(count: Int(CC_SHA256_DIGEST_LENGTH))
+        key.withUnsafeBytes { keyPtr in
+            message.withUnsafeBytes { messagePtr in
+                mac.withUnsafeMutableBytes { macPtr in
+                    CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256),
+                           keyPtr.baseAddress, key.count,
+                           messagePtr.baseAddress, message.count,
+                           macPtr.baseAddress)
+                }
+            }
+        }
+        return mac
+    }
+
+    /// Base64URL 编码（无填充，站方签名格式用）。
+    static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// Base64URL 解码（自动补填充）。
+    static func base64URLDecode(_ string: String) -> Data? {
+        var base64 = string
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder > 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        return Data(base64Encoded: base64)
+    }
 }
