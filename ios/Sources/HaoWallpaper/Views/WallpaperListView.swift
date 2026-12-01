@@ -11,7 +11,12 @@ struct WallpaperListView: View {
     @State private var items: [WallpaperItem] = []
     @State private var page = 1
     @State private var totalPages = 1
-    @State private var sortType = 3
+    @State private var sortType: Int
+
+    init(kind: ListKind) {
+        self.kind = kind
+        _sortType = State(initialValue: kind.defaultSortType)
+    }
     @State private var selectedTypeId: String? = nil
     @State private var isLoading = false
     @State private var isLoadingMore = false
@@ -32,11 +37,14 @@ struct WallpaperListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // 排序分段
+                // 排序分段（默认最热；头像页默认是原站 headImgView 的 sortType 4）。
                 Picker("排序", selection: $sortType) {
                     Text("最热").tag(3)
                     Text("最新").tag(1)
                     Text("推荐").tag(2)
+                    if kind == .avatar {
+                        Text("头像").tag(4)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
