@@ -115,13 +115,23 @@ struct BoardListView: View {
 
 /// 板块页：顶部封面 + 名字 + 副标题 + intro + 帖子数 / 今日新增 / 关注数，
 /// 下方子板块网格，点按进子板块的 BoardView（ForumBoardTarget 跳转）。
+/// v2.1（G19/G20）：订阅 / 取消订阅按钮（forumBoard/follow|unfollow +
+/// viewer 关注态），「查看本板块帖子」进帖子列表（getPostsList + board 参数）。
 /// 没有自己的 NavigationStack，靠祖先的栈。
 struct BoardView: View {
     let slug: String
 
+    @EnvironmentObject private var authStore: AuthStore
+
     @State private var board: ForumBoard? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
+
+    @State private var isFollowing: Bool? = nil
+    @State private var followers: Int? = nil
+    @State private var isTogglingFollow = false
+    @State private var showLogin = false
+    @State private var alertMessage: String? = nil
 
     var body: some View {
         Group {
@@ -139,8 +149,24 @@ struct BoardView: View {
         }
         .navigationTitle(board?.name ?? "板块")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            WeChatLoginView()
+        }
+        .alert(
+            "提示",
+            isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
         .task {
             await load()
+            await loadViewer()
+            await HaoAPI.markBoardSeen(slug: slug)
         }
     }
 
@@ -154,8 +180,25 @@ struct BoardView: View {
                     .cornerRadius(12)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(board.name ?? "未命名板块")
-                        .font(.headline)
+                    HStack {
+                        Text(board.name ?? "未命名板块")
+                            .font(.headline)
+                        Spacer()
+                        if let following = isFollowing {
+                            Button {
+                                Task { await toggleFollow() }
+                            } label: {
+                                Text(following ? "已订阅" : "订阅")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isTogglingFollow)
+                        } else if !authStore.isLoggedIn {
+                            Button("订阅") {
+                                showLogin = true
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
                     if let subtitle = board.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.subheadline)
@@ -177,13 +220,29 @@ struct BoardView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                        if let followers = board.followers {
+                        if let followers = followers ?? board.followers {
                             Text("关注 \(followers)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                     }
                 }
+
+                // 本板块帖子（G20）：进帖子列表（board 参数）。
+                NavigationLink {
+                    ForumPostsListView(initialBoard: slug)
+                } label: {
+                    HStack {
+                        Text("查看本板块帖子")
+                            .font(.subheadline)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
                 if !board.children.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
@@ -273,6 +332,38 @@ struct BoardView: View {
             errorMessage = error.errorDescription
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 板块关注态（G19）：viewer 接口；失败不显示按钮，不报错。
+    private func loadViewer() async {
+        guard let state = try? await HaoAPI.fetchBoardViewer(slug: slug) else { return }
+        isFollowing = state.following
+        followers = state.followers
+    }
+
+    private func toggleFollow() async {
+        guard authStore.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        guard !isTogglingFollow else { return }
+        isTogglingFollow = true
+        defer { isTogglingFollow = false }
+        do {
+            let result = try await HaoAPI.toggleBoardFollow(slug: slug, active: !(isFollowing ?? false))
+            isFollowing = result.following
+            followers = result.followers
+        } catch let error as APIError {
+            if case .notLoggedIn = error {
+                authStore.logout()
+                alertMessage = "登录已过期，请重新登录"
+                showLogin = true
+            } else {
+                alertMessage = error.errorDescription
+            }
+        } catch {
+            alertMessage = "订阅失败：\(error.localizedDescription)"
         }
     }
 }

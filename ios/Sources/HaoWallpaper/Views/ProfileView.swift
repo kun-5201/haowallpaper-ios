@@ -45,6 +45,13 @@ struct ProfileView: View {
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
+                                NavigationLink {
+                                    EditProfileView()
+                                } label: {
+                                    Text("改资料")
+                                        .font(.subheadline)
+                                }
+                                .buttonStyle(.bordered)
                             }
                         } else {
                             Text("站方只支持微信扫码登录。登录后每天可下载原图 10 次。")
@@ -87,24 +94,46 @@ struct ProfileView: View {
                         }
 
                         // 消息通知：登录时有未读数且大于 0 才显示红色角标；
-                        // 失败或匿名不显示（通知列表页是 v2.1 的事）。
-                        HStack {
-                            Text("消息通知")
-                                .font(.subheadline)
-                            Spacer()
-                            if let notifyCount, notifyCount > 0 {
-                                Text("\(notifyCount)")
+                        // 失败或匿名不显示。点按进通知列表页。
+                        NavigationLink {
+                            NotificationsView()
+                        } label: {
+                            HStack {
+                                Text("消息通知")
+                                    .font(.subheadline)
+                                Spacer()
+                                if let notifyCount, notifyCount > 0 {
+                                    Text("\(notifyCount)")
+                                        .font(.caption)
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red)
+                                        .clipShape(Capsule())
+                                }
+                                Image(systemName: "chevron.right")
                                     .font(.caption)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(Color.red)
-                                    .clipShape(Capsule())
+                                    .foregroundColor(.secondary)
                             }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        rowLink(title: "我的投稿", subtitle: "审核中 / 已下架 / 已删除") {
+                            MyPostsView()
                         }
 
                         rowLink(title: "任务中心") {
                             TaskCenterView()
+                        }
+                        rowLink(title: "兑换码", subtitle: "抖音抽奖等活动兑换") {
+                            RedeemView()
+                        }
+                        rowLink(title: "打赏设置", subtitle: "开通后详情页显示打赏入口") {
+                            RewardSettingsView()
+                        }
+                        rowLink(title: "设置") {
+                            SettingsView()
                         }
                         rowLink(title: "QQ群", subtitle: "问题反馈") {
                             QQListView()
@@ -115,7 +144,7 @@ struct ProfileView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于")
                             .font(.headline)
-                        infoRow(label: "版本", value: "2.0.0")
+                        infoRow(label: "版本", value: "2.1.0")
                     }
                     .font(.subheadline)
 

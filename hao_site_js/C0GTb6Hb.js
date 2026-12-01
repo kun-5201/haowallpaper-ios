@@ -1,0 +1,1 @@
+import{L as e,Tt as t,l as n,vt as r}from"./BFsd7DdY.js";import{t as i}from"./Bjk5RmYX.js";var a=a=>{let o=r(!1);return e(()=>{o.value=!0}),n(()=>i().dateFormatRelativeOrDate(t(a),o.value))},o=()=>{let t=r(!1);return e(()=>{t.value=!0}),n(()=>{let e=t.value;return t=>i().dateFormatRelativeOrDate(t,e)})};export{o as n,a as t};

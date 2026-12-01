@@ -1,0 +1,1 @@
+import{o as e}from"./DuobtP02.js";var t=()=>e().$device;export{t};

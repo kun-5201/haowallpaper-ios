@@ -1,0 +1,1 @@
+import"./BNMZ6pzi.js";var e=globalThis.setInterval;export{e as t};

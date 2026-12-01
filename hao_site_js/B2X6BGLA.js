@@ -1,0 +1,1 @@
+var e=new URL(`hwallpaper-light.CF8yAd5T.webp`,import.meta.url).href;export{e as t};

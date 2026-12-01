@@ -62,14 +62,17 @@ func coverTierURL(_ tiers: [CoverTier]) -> URL? {
     return URL(string: HaoAPI.cdnBase + path)
 }
 
-/// 社区首页：热门帖子、作者榜、热搜标题、板块入口。
-/// 只做「看」，不发帖、不回帖。
+/// 社区首页：热门帖子、作者榜、热搜标题、板块入口、分享用户榜、帖子列表。
 /// 带自己的 NavigationStack；帖子详情和板块页用 ForumPostTarget /
 /// ForumBoardTarget 做值导航。
 struct ForumView: View {
+    @EnvironmentObject private var authStore: AuthStore
+
     @State private var home: ForumHome? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
+    @State private var showPublish = false
+    @State private var showLogin = false
 
     /// 热门帖子组：postBoards 里 key 为 recentHot 的那组。
     private var hotPostGroup: ForumBoardGroup? {
@@ -98,11 +101,36 @@ struct ForumView: View {
             }
             .navigationTitle("社区")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        if authStore.isLoggedIn {
+                            showPublish = true
+                        } else {
+                            showLogin = true
+                        }
+                    } label: {
+                        Label("发布", systemImage: "square.and.pencil")
+                    }
+                }
+            }
             .navigationDestination(for: ForumPostTarget.self) { target in
                 PostDetailView(codeId: target.codeId)
             }
             .navigationDestination(for: ForumBoardTarget.self) { target in
                 BoardView(slug: target.slug)
+            }
+            .navigationDestination(for: UserProfileTarget.self) { target in
+                UserProfileView(uid: target.uid, name: target.name)
+            }
+            .navigationDestination(for: WallpaperItem.self) { item in
+                DetailView(item: item)
+            }
+            .sheet(isPresented: $showPublish) {
+                IssuePostView()
+            }
+            .sheet(isPresented: $showLogin) {
+                WeChatLoginView()
             }
             .task {
                 await load()
@@ -124,6 +152,10 @@ struct ForumView: View {
                 if !home.posts.isEmpty {
                     hotTitlesSection(titles: home.posts)
                 }
+                if !home.shareUsers.isEmpty {
+                    shareUsersSection(users: home.shareUsers)
+                }
+                postsEntrySection
                 boardsEntrySection
                 if hotPostGroup == nil, authorGroup == nil, home.posts.isEmpty {
                     Text("暂无社区内容")
@@ -177,6 +209,11 @@ struct ForumView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
+                    if let sub = item.sub, let subLabel = hotPostGroup?.subLabel, !subLabel.isEmpty {
+                        Text("\(subLabel) \(sub)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             Spacer()
@@ -197,7 +234,7 @@ struct ForumView: View {
         hotPostGroup?.mainLabel
     }
 
-    /// ② 作者榜：横向滚动，头像、名字、粉丝数，纯展示不跳转。
+    /// ② 作者榜：横向滚动，头像、名字、粉丝数，点按进他人主页。
     private func authorSection(group: ForumBoardGroup) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(group.name ?? "作者榜")
@@ -205,7 +242,7 @@ struct ForumView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
-                        VStack(spacing: 6) {
+                        let cell = VStack(spacing: 6) {
                             RemoteImageView(url: croppingURL(item.img))
                                 .frame(width: 56, height: 56)
                                 .clipShape(Circle())
@@ -220,10 +257,82 @@ struct ForumView: View {
                                     .lineLimit(1)
                             }
                         }
+                        if let uid = item.id, !uid.isEmpty {
+                            NavigationLink(value: UserProfileTarget(uid: uid, name: item.title)) {
+                                cell
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            cell
+                        }
                     }
                 }
                 .padding(.vertical, 2)
             }
+        }
+    }
+
+    /// ⑤ 分享用户榜：横向滚动，头像、名字、发帖数 / 壁纸数，点按进他人主页。
+    private func shareUsersSection(users: [ForumShareUser]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("分享用户")
+                .font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(Array(users.enumerated()), id: \.offset) { _, user in
+                        let cell = VStack(spacing: 6) {
+                            AvatarImage(fileId: user.userImg, size: 56)
+                            Text(user.userName ?? "匿名")
+                                .font(.caption)
+                                .lineLimit(1)
+                                .frame(width: 76)
+                            if let ptCount = user.ptCount {
+                                Text("发帖 \(ptCount)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if let total = user.totalWallpapers {
+                                Text("壁纸 \(total)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        if let uid = user.uid, !uid.isEmpty {
+                            NavigationLink(value: UserProfileTarget(uid: uid, name: user.userName)) {
+                                cell
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            cell
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    /// ⑥ 帖子列表入口：进全部帖子页（排序 / 筛选 / 搜索 / 关注流）。
+    private var postsEntrySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("帖子")
+                .font(.headline)
+            NavigationLink {
+                ForumPostsListView()
+            } label: {
+                HStack {
+                    Text("浏览全部帖子")
+                        .font(.subheadline)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

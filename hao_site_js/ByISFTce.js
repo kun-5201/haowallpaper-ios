@@ -1,0 +1,1 @@
+import{B as e,Dt as t,Xt as n,p as r,u as i,x as a}from"./BFsd7DdY.js";import{n as o}from"./ygr1QZSJ.js";var s={class:`fb-board-empty`},c=Object.assign(a({__name:`ForumBoardEmpty`,setup(a){return(a,c)=>(e(),r(`div`,s,[i(`b`,null,n(t(o).title),1)]))}}),{__name:`ForumBoardEmpty`});export{c as default};

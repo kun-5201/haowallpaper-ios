@@ -1,0 +1,1 @@
+var e=`forumBoard`,t=`forumBoardDirectory`,n=`wallpaperForum`,r=e=>e===`forumBoard`||e===`forumBoardDirectory`?`wallpaperForum`:e,i=e=>e===`wallpaperForum`||e===`forumBoard`,a=e=>{if(!e||e.name!==`forumBoard`)return``;let t=e.params?.slug;return typeof t==`string`?t:``};export{r as a,a as i,e as n,i as o,n as r,t};

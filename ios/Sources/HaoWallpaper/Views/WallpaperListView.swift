@@ -22,6 +22,8 @@ struct WallpaperListView: View {
     @State private var items: [WallpaperItem] = []
     @State private var page = 1
     @State private var totalPages = 1
+    /// 站方 capped 标记：total 被封顶到 2000 页，翻到头时提示换筛选条件。
+    @State private var capped = false
     @State private var sortType: Int
     @State private var activeFilter: WallpaperFilter
     /// 服务端收藏态：wtId -> 是否已收藏（仅登录时查，失败静默跳过）。
@@ -235,6 +237,18 @@ struct WallpaperListView: View {
         // 点页码可以输入任意页跳转；再留 88pt，避开 iOS 26 悬浮 tab 栏。
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
+                // 2000 页封顶提示（站方 capped 字段）：翻到头时显示原站文案，
+                // 提示换个筛选条件找更深处的壁纸。
+                if capped, page >= totalPages, totalPages > 0 {
+                    Text("已到可翻页上限（共 \(totalPages) 页）。换个分类、色系或排序，能找到更深处的壁纸。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(.bar)
+                }
                 pageBar
                 Color.clear.frame(height: 88)
             }
@@ -474,6 +488,7 @@ struct WallpaperListView: View {
             }
             page = targetPage
             totalPages = result.pages ?? targetPage
+            capped = result.capped ?? false
             await refreshServerFavorited(for: result.list, id: id)
         } catch is CancellationError {
             return

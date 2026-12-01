@@ -3,6 +3,8 @@ import Foundation
 enum APIError: LocalizedError {
     case network(Error)
     case httpStatus(Int)
+    /// HTTP 非 200，且响应体里带了站方 envelope msg：把原话带出来。
+    case httpStatusMessage(Int, String)
     case emptyData
     case encryptFailed
     case decryptFailed
@@ -12,6 +14,8 @@ enum APIError: LocalizedError {
     case invalidResponse
     /// 登录后接口返回 401：未登录或登录已过期。
     case notLoggedIn
+    /// 下载原图时站方返回 3004：需要人机验证（Altcha），通过后重试。
+    case needsHumanCheck(String)
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +26,8 @@ enum APIError: LocalizedError {
                 return "请求过于频繁（429），请稍后再试"
             }
             return "服务器返回异常状态码 \(code)"
+        case .httpStatusMessage(let code, let message):
+            return message.isEmpty ? "服务器返回异常状态码 \(code)" : message
         case .emptyData:
             return "服务器返回了空数据"
         case .encryptFailed:
@@ -36,6 +42,8 @@ enum APIError: LocalizedError {
             return "服务器返回的数据格式不对"
         case .notLoggedIn:
             return "未登录或登录已过期，请先登录"
+        case .needsHumanCheck(let message):
+            return message.isEmpty ? "需要人机验证后才能继续下载" : message
         }
     }
 }
@@ -90,9 +98,7 @@ enum HaoAPI {
     /// {code, userName, userImg, userBrief, token}（站方 `Mt()` 最多拆 3 层 data）。
     /// 429（站方限流）会抛出来，调用方等久一点再问；其他失败都当作还没登录。
     static func pollLoginState(state: String) async throws -> LoginPollResult {
-        var components = URLComponents(string: apiBase + "/app/appUser/stateLogin")!
-        components.queryItems = try encryptedQueryItems(plainJSON: ["state": state])
-        guard let url = components.url else { throw APIError.invalidResponse }
+        let url = try encryptedURL(path: "/app/appUser/stateLogin", plainJSON: ["state": state])
         await APIThrottle.shared.waitForTurn()
         let data: Data
         let response: URLResponse
@@ -160,13 +166,101 @@ enum HaoAPI {
         return request
     }
 
-    /// 明文 JSON -> 加密 Base64 -> GET 参数 data。
-    private static func encryptedQueryItems(plainJSON: [String: Any]) throws -> [URLQueryItem] {
+    // MARK: - 第 0 项：400 根因修法（2026-12-01 实测证实）
+    // Base64 密文里的 `+` 若原样出现在 data 参数里，站方按 form 语义把 `+`
+    // 当空格，密文损坏，返回 HTTP 400「壁纸分页参数不正确」。URLComponents +
+    // URLQueryItem 不会编码 `+`，所以这里全部手动拼 percentEncodedQuery：
+    // 只放过字母数字，`+`/`/`/`=` 全编成 %2B/%2F/%3D。明文参数同理，
+    // `+`/`&`/`=` 都要编掉（站方会把 `+` 当空格、`&`/`=` 会截断参数）。
+
+    /// 明文 query 参数用的严格字符集：urlQueryAllowed 会放过 `+`/`&`/`=`，这里去掉。
+    static let strictQueryAllowed: CharacterSet = {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove("+")
+        set.remove("&")
+        set.remove("=")
+        return set
+    }()
+
+    /// 明文 JSON -> 加密 Base64 -> 手动拼好的 `data=<密文>` 查询串。
+    private static func encryptedQueryString(plainJSON: [String: Any]) throws -> String {
         let jsonData = try JSONSerialization.data(withJSONObject: plainJSON, options: [])
-        guard let jsonString = String(data: jsonData, encoding: .utf8),
-              let cipherBase64 = HaoCrypto.encryptBase64(plaintext: jsonString)
+        guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+            throw APIError.encryptFailed
+        }
+        return try encryptedQueryString(jsonString: jsonString)
+    }
+
+    /// 裸 JSON 字符串（比如加密一个数字/字符串本身）-> `data=<密文>` 查询串。
+    private static func encryptedQueryString(jsonString: String) throws -> String {
+        "data=" + (try encryptedBase64String(jsonString: jsonString))
+    }
+
+    /// 明文 JSON 字符串 -> 加密 Base64（已严格 percent 编码，只剩字母数字和 %）。
+    /// 论坛帖子列表的 jwtData 参数要的就是这个（data 参数里是已加密的 JSON，
+    /// 不是再包一层 data=）。
+    private static func encryptedBase64String(jsonString: String) throws -> String {
+        guard let cipher = HaoCrypto.encryptBase64(plaintext: jsonString),
+              let encoded = cipher.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
         else { throw APIError.encryptFailed }
-        return [URLQueryItem(name: "data", value: cipherBase64)]
+        return encoded
+    }
+
+    /// 明文 JSON 对象 -> 加密 Base64（已严格 percent 编码）。
+    private static func encryptedBase64String(plainJSON: [String: Any]) throws -> String {
+        let jsonData = try JSONSerialization.data(withJSONObject: plainJSON, options: [])
+        guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+            throw APIError.encryptFailed
+        }
+        return try encryptedBase64String(jsonString: jsonString)
+    }
+
+    /// 加密接口的完整 URL：path 后直接拼手动编码好的 data 参数。
+    private static func encryptedURL(path: String, plainJSON: [String: Any]? = nil) throws -> URL {
+        var base = apiBase + path
+        if let plainJSON {
+            base += "?" + (try encryptedQueryString(plainJSON: plainJSON))
+        }
+        guard let url = URL(string: base) else { throw APIError.invalidResponse }
+        return url
+    }
+
+    /// 加密接口的完整 URL：data 是加密后的裸 JSON 字符串（getUserProfileData 之类）。
+    private static func encryptedURL(path: String, jsonString: String) throws -> URL {
+        let base = apiBase + path + "?" + (try encryptedQueryString(jsonString: jsonString))
+        guard let url = URL(string: base) else { throw APIError.invalidResponse }
+        return url
+    }
+
+    /// 明文 query 参数拼成查询串（严格编码，`+`/`&`/`=` 全编掉）。
+    private static func plainQueryString(_ items: [URLQueryItem]) -> String {
+        items.compactMap { item -> String? in
+            guard let value = item.value, !value.isEmpty else { return nil }
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: strictQueryAllowed) ?? value
+            return "\(item.name)=\(encoded)"
+        }.joined(separator: "&")
+    }
+
+    /// 加密接口的原始解密数据：发加密请求、解密外层 data，返回解密后的 JSON 字节。
+    private static func fetchEncryptedData(
+        path: String,
+        plainJSON: [String: Any]? = nil,
+        method: String = "GET"
+    ) async throws -> Data {
+        let url = try encryptedURL(path: path, plainJSON: plainJSON)
+        let data = try await fetchRawResponse(url: url, method: method)
+        return try decryptEnvelope(data)
+    }
+
+    /// 加密接口的原始解密数据：data 是加密后的裸 JSON 字符串（比如一个数字）。
+    private static func fetchEncryptedData(
+        path: String,
+        jsonString: String,
+        method: String = "GET"
+    ) async throws -> Data {
+        let url = try encryptedURL(path: path, jsonString: jsonString)
+        let data = try await fetchRawResponse(url: url, method: method)
+        return try decryptEnvelope(data)
     }
 
     /// 调加密接口：发加密请求，解密外层 data，再解析成 T。
@@ -184,37 +278,28 @@ enum HaoAPI {
         }
     }
 
-    /// 加密接口的原始解密数据：发加密请求、解密外层 data，返回解密后的 JSON 字节。
-    private static func fetchEncryptedData(
-        path: String,
-        plainJSON: [String: Any]? = nil,
-        method: String = "GET"
-    ) async throws -> Data {
-        var components = URLComponents(string: apiBase + path)!
-        if let plainJSON {
-            components.queryItems = try encryptedQueryItems(plainJSON: plainJSON)
-        }
-        guard let url = components.url else { throw APIError.invalidResponse }
-        let data = try await fetchRawResponse(url: url, method: method)
-        return try decryptEnvelope(data)
-    }
-
     /// 明文 query + 加密 envelope 响应：query 不加密，响应外层仍是 {status,msg,data 密文}。
     /// comment/list、getPostsDetails、forumBoard/detail 用它。
+    /// query 手动拼（严格编码），不用 URLComponents：`+` 会被站方当空格。
     static func fetchPlainQuery<T: Decodable>(
         path: String,
         queryItems: [URLQueryItem]
     ) async throws -> T {
-        var components = URLComponents(string: apiBase + path)!
-        components.queryItems = queryItems
-        guard let url = components.url else { throw APIError.invalidResponse }
-        let data = try await fetchRawResponse(url: url)
-        let plainData = try decryptEnvelope(data)
+        let plainData = try await fetchPlainQueryRaw(path: path, queryItems: queryItems)
         do {
             return try JSONDecoder().decode(T.self, from: plainData)
         } catch {
             throw APIError.invalidResponse
         }
+    }
+
+    /// 明文 query + 加密 envelope 响应，只返回解密后的 JSON 字节（lookNtfy 这类不用建模的）。
+    static func fetchPlainQueryRaw(path: String, queryItems: [URLQueryItem]) async throws -> Data {
+        let query = plainQueryString(queryItems)
+        let urlString = query.isEmpty ? apiBase + path : apiBase + path + "?" + query
+        guard let url = URL(string: urlString) else { throw APIError.invalidResponse }
+        let data = try await fetchRawResponse(url: url)
+        return try decryptEnvelope(data)
     }
 
     /// 加密接口返回原始 JSON（Any，供任务中心等形状未知的接口用；不要编模型）。
@@ -231,7 +316,8 @@ enum HaoAPI {
     }
 
     /// 一次原始请求：过节流器，400/429 退避重试最多 3 次（2 秒、4 秒），
-    /// 非 200 按 HTTP 状态码抛错。响应体解密由调用方做。
+    /// 非 200 时把响应体里的 envelope msg 读出来放进错误里（以后再报 400
+    /// 就能直接看到站方原话，不要只抛状态码）。响应体解密由调用方做。
     private static func fetchRawResponse(url: URL, method: String = "GET") async throws -> Data {
         // 429/400 很可能是站方限流（真机上同样的请求这边实测一直返回 200，
         // 说明不是参数问题）：退避重试，最多 3 次（2 秒、4 秒）。
@@ -252,9 +338,20 @@ enum HaoAPI {
                 try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
                 continue
             }
-            guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
+            guard httpResponse.statusCode == 200 else {
+                throw APIError.httpStatusMessage(httpResponse.statusCode, envelopeMessage(from: data))
+            }
             return data
         }
+    }
+
+    /// 从响应体里抠 envelope 的 msg（{status,msg,data} 或纯文本 msg），抠不到返回 ""。
+    private static func envelopeMessage(from data: Data) -> String {
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let msg = json["msg"] as? String, !msg.isEmpty {
+            return msg
+        }
+        return ""
     }
 
     /// 解密加密接口的外层 envelope：{status,msg,data 密文} -> 解密后的 JSON 字节。
@@ -290,6 +387,7 @@ enum HaoAPI {
     ///   - category/color/mood/layout: v2.0 facet 筛选（getFacetAll 的 id），不筛选不传。
     ///   - isFavorites: true 只看已收藏；未登录时站方返回信封 status 305，
     ///     原样抛出来（serverError，带站方 msg），调用方据此提示登录，不走 rows 重试。
+    ///   - imgSearch: 以图搜图的 key（pictureSearch 返回），不搜图不传。
     static func fetchWallpapers(
         page: Int,
         rows: Int = 12,
@@ -302,7 +400,8 @@ enum HaoAPI {
         color: String? = nil,
         mood: String? = nil,
         layout: String? = nil,
-        isFavorites: Bool = false
+        isFavorites: Bool = false,
+        imgSearch: String? = nil
     ) async throws -> WallpaperListResult {
         var plainJSON: [String: Any] = [
             "page": page,
@@ -319,6 +418,7 @@ enum HaoAPI {
         if let color { plainJSON["color"] = color }
         if let mood { plainJSON["mood"] = mood }
         if let layout { plainJSON["layout"] = layout }
+        if let imgSearch { plainJSON["imgSearch"] = imgSearch }
         do {
             return try await fetchEncrypted(path: "/pc/wallpaper/wallpaperList", plainJSON: plainJSON)
         } catch let error as APIError {
@@ -367,6 +467,8 @@ enum HaoAPI {
             }
             throw APIError.invalidResponse
         } catch APIError.httpStatus(let code) where code == 401 {
+            return nil
+        } catch APIError.httpStatusMessage(let code, _) where code == 401 {
             return nil
         }
     }
@@ -539,36 +641,21 @@ enum HaoAPI {
     }
 
     /// 搜索联想（明文，不加密）：data 是字符串数组。
+    /// query 手动拼（严格编码）：`+` 会被站方当空格。
     static func fetchSuggestions(keyword: String) async throws -> [String] {
-        var components = URLComponents(string: apiBase + "/pc/wallpaper/selSearchList")!
-        components.queryItems = [URLQueryItem(name: "search", value: keyword)]
-        guard let url = components.url else { throw APIError.invalidResponse }
-        await APIThrottle.shared.waitForTurn()
-        var attempts = 0
-        while true {
-            attempts += 1
-            let data: Data
-            let response: URLResponse
-            do {
-                (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
-            } catch {
-                throw APIError.network(error)
-            }
-            guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            if (httpResponse.statusCode == 429 || httpResponse.statusCode == 400), attempts < 3 {
-                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
-                continue
-            }
-            guard httpResponse.statusCode == 200 else { throw APIError.httpStatus(httpResponse.statusCode) }
-            do {
-                let envelope = try JSONDecoder().decode(SuggestionEnvelope.self, from: data)
-                guard envelope.status == 200 else { throw APIError.serverError(envelope.msg ?? "") }
-                return envelope.data ?? []
-            } catch let error as APIError {
-                throw error
-            } catch {
-                throw APIError.invalidResponse
-            }
+        let query = plainQueryString([URLQueryItem(name: "search", value: keyword)])
+        guard let url = URL(string: apiBase + "/pc/wallpaper/selSearchList?" + query) else {
+            throw APIError.invalidResponse
+        }
+        let data = try await fetchRawResponse(url: url)
+        do {
+            let envelope = try JSONDecoder().decode(SuggestionEnvelope.self, from: data)
+            guard envelope.status == 200 else { throw APIError.serverError(envelope.msg ?? "") }
+            return envelope.data ?? []
+        } catch let error as APIError {
+            throw error
+        } catch {
+            throw APIError.invalidResponse
         }
     }
 
@@ -618,7 +705,12 @@ enum HaoAPI {
         case 401:
             throw APIError.notLoggedIn
         default:
-            throw APIError.httpStatus(httpResponse.statusCode)
+            // 3004 是站方的人机验证：文案在响应体里，抛 needsHumanCheck 让调用方弹 Altcha。
+            let msg = envelopeMessage(from: data)
+            if msg.contains("3004") {
+                throw APIError.needsHumanCheck(msg)
+            }
+            throw APIError.httpStatusMessage(httpResponse.statusCode, msg)
         }
         // 200：data 可能是明文 URL 字符串，也可能是加密接口的通用外层
         // {status,msg,data}（data 是明文 URL 或 CBC 密文），也可能是
@@ -634,10 +726,12 @@ enum HaoAPI {
         if let status = json["status"] as? Int {
             if status == 202 { return .queued }
             if status == 401 { throw APIError.notLoggedIn }
+            if status == 3004 { throw APIError.needsHumanCheck(json["msg"] as? String ?? "") }
             guard status == 200 else { throw APIError.serverError(json["msg"] as? String ?? "") }
         } else if let status = json["status"] as? String {
             if status == "202" { return .queued }
             if status == "401" { throw APIError.notLoggedIn }
+            if status == "3004" { throw APIError.needsHumanCheck(json["msg"] as? String ?? "") }
             guard status == "200" else { throw APIError.serverError(json["msg"] as? String ?? "") }
         }
         if let dataString = json["data"] as? String {
@@ -672,5 +766,580 @@ enum HaoAPI {
             }
         }
         return nil
+    }
+
+    // MARK: - v2.1.0 新增（2026-12-01 查站方 JS 确认形状；登录态接口只认了 JS、未实测，
+    // lenient 解码，缺字段就隐藏那块 UI；不要编假数据）
+
+    // MARK: 通用 POST 工具
+
+    /// 原始 JSON POST（certify/verify、convert 这类明文 JSON 体的接口）。
+    /// 返回响应体原始字节；非 200 抛 httpStatusMessage（带站方 msg）。
+    private static func postRawJSON(path: String, body: [String: Any]) async throws -> Data {
+        await APIThrottle.shared.waitForTurn()
+        var attempts = 0
+        while true {
+            attempts += 1
+            var request = makeRequest(url: URL(string: apiBase + path)!, method: "POST")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                throw APIError.network(error)
+            }
+            guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            if (httpResponse.statusCode == 429 || httpResponse.statusCode == 400), attempts < 3 {
+                try? await Task.sleep(nanoseconds: UInt64(attempts) * 2_000_000_000)
+                continue
+            }
+            guard httpResponse.statusCode == 200 else {
+                throw APIError.httpStatusMessage(httpResponse.statusCode, envelopeMessage(from: data))
+            }
+            return data
+        }
+    }
+
+    /// 明文 JSON POST（convert 这种 data 不加密的接口）。
+    /// 响应是通用 envelope {status,msg,data} 或裸 JSON；返回 data（或裸 JSON 本身）。
+    static func postPlainJSON(path: String, body: [String: Any]) async throws -> Any {
+        let data = try await postRawJSON(path: path, body: body)
+        guard let json = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]) else {
+            throw APIError.invalidResponse
+        }
+        if let env = json as? [String: Any], let status = env["status"] as? Int {
+            guard status == 200 else { throw APIError.serverError(env["msg"] as? String ?? "") }
+            return env["data"] ?? NSNull()
+        }
+        return json
+    }
+
+    /// multipart 文件上传（uploadWallpaper / uploadHeadImg / uploadImg / pictureSearch）。
+    /// 响应：envelope 的 data 是密文（解密）或明文；返回解密后的 JSON（Any）。
+    static func uploadFile(path: String, fileData: Data, filename: String, mimeType: String) async throws -> Any {
+        let boundary = "HaoBoundary-\(UUID().uuidString)"
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
+        body.append(fileData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        await APIThrottle.shared.waitForTurn()
+        var request = makeRequest(url: URL(string: apiBase + path)!, method: "POST")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw APIError.network(error)
+        }
+        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard httpResponse.statusCode == 200 else {
+            throw APIError.httpStatusMessage(httpResponse.statusCode, envelopeMessage(from: data))
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]) as? [String: Any],
+           let status = json["status"] as? Int {
+            guard status == 200 else { throw APIError.serverError(json["msg"] as? String ?? "") }
+            guard let dataValue = json["data"] else { return NSNull() }
+            if let cipher = dataValue as? String, !cipher.isEmpty, !cipher.hasPrefix("http") {
+                if let plain = HaoCrypto.decryptBase64(cipher),
+                   let plainData = plain.data(using: .utf8),
+                   let inner = try? JSONSerialization.jsonObject(with: plainData, options: [.allowFragments]) {
+                    return inner
+                }
+                return cipher
+            }
+            return dataValue
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]) {
+            return json
+        }
+        if let text = String(data: data, encoding: .utf8), !text.isEmpty { return text }
+        throw APIError.invalidResponse
+    }
+
+    // MARK: 详情页真数据（G12/G13/G14）
+
+    /// 壁纸详情：GET /pc/wallpaper/getWallpaperDetails/<kind>/<wtId>，
+    /// kind 1 宽屏 / 2 竖屏，无 data 参数，匿名已验证。
+    /// 一次返回真实作者、相似推荐（28 条）、相关标签。
+    static func fetchWallpaperDetails(wtId: String, kind: Int) async throws -> WallpaperDetailsResponse {
+        try await fetchPlainQuery(path: "/pc/wallpaper/getWallpaperDetails/\(kind)/\(wtId)", queryItems: [])
+    }
+
+    /// 壁纸所属板块：GET /pc/forumBoard/ofWallpaper?wtId=，明文，已验证。
+    static func fetchWallpaperBoards(wtId: String) async throws -> [ForumBoard] {
+        struct BoardsResult: Decodable { let boards: [ForumBoard]? }
+        let result: BoardsResult = try await fetchPlainQuery(
+            path: "/pc/forumBoard/ofWallpaper",
+            queryItems: [URLQueryItem(name: "wtId", value: wtId)]
+        )
+        return result.boards ?? []
+    }
+
+    /// 板块目录：GET /pc/forumBoard/directory，已验证。
+    static func fetchBoardDirectory() async throws -> [ForumBoard] {
+        struct DirectoryResult: Decodable { let list: [ForumBoard]? }
+        let result: DirectoryResult = try await fetchEncrypted(path: "/pc/forumBoard/directory")
+        return result.list ?? []
+    }
+
+    /// 论坛热榜标题：GET /pc/posts/getHotPostList，已验证（10 条）。
+    static func fetchHotPostTitles() async throws -> [ForumHotTitle] {
+        try await fetchEncrypted(path: "/pc/posts/getHotPostList")
+    }
+
+    // MARK: 论坛帖子列表（G21/G30）
+
+    /// 论坛帖子列表：GET /pc/posts/getPostsList（关注流走 /pc/posts/getFollowedPostsList），
+    /// 参数是加密后的 inner JSON，放在 jwtData 里；随机模式再带一个 random nonce。
+    /// sortType：1 随机、2 新帖、3 热帖、240 最新（默认）；postsType：1 分享、2 日常、3 求助。
+    /// 匿名调返回 305（需登录），原样抛出来，调用方显示登录提示而不是报错。
+    static func fetchForumPostsList(
+        page: Int,
+        search: String? = nil,
+        sortType: Int = 240,
+        postsType: Int? = nil,
+        board: String? = nil,
+        followMode: Bool = false
+    ) async throws -> ForumPostListResult {
+        var inner: [String: Any] = ["page": page, "sortType": sortType]
+        if let search, !search.isEmpty { inner["search"] = search }
+        if let postsType { inner["postsType"] = postsType }
+        if let board { inner["board"] = board }
+        if followMode { inner["followMode"] = true }
+        let jwtData = try encryptedBase64String(plainJSON: inner)
+        var urlString = apiBase + (followMode ? "/pc/posts/getFollowedPostsList" : "/pc/posts/getPostsList")
+            + "?jwtData=" + jwtData
+        if sortType == 1 {
+            urlString += "&random=" + UUID().uuidString
+        }
+        guard let url = URL(string: urlString) else { throw APIError.invalidResponse }
+        let data = try await fetchRawResponse(url: url)
+        let plainData = try decryptEnvelope(data)
+        do {
+            return try JSONDecoder().decode(ForumPostListResult.self, from: plainData)
+        } catch {
+            throw APIError.invalidResponse
+        }
+    }
+
+    /// 帖子搜索联想：GET /pc/posts/selSearchList?search=（明文），返回字符串数组。
+    static func fetchPostSearchSuggestions(keyword: String) async throws -> [String] {
+        let query = plainQueryString([URLQueryItem(name: "search", value: keyword)])
+        guard let url = URL(string: apiBase + "/pc/posts/selSearchList?" + query) else {
+            throw APIError.invalidResponse
+        }
+        let data = try await fetchRawResponse(url: url)
+        let plainData = try decryptEnvelope(data)
+        if let list = try? JSONDecoder().decode([String].self, from: plainData) { return list }
+        throw APIError.invalidResponse
+    }
+
+    /// 社区今日新增（帮助流等）：GET /pc/posts/getCommunityToday，匿名可用。
+    static func fetchCommunityToday() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/posts/getCommunityToday")
+    }
+
+    // MARK: 评论（G1/G2/G24）
+
+    /// 发壁纸评论/回复：POST /pc/comment/create，加密 {source:2, objectId: wtId, content,
+    /// clientRequestId, replyToId?}。成功后调用方刷新评论列表。
+    static func createWallpaperComment(wtId: String, content: String, replyToId: String? = nil) async throws {
+        var body: [String: Any] = [
+            "source": 2,
+            "objectId": wtId,
+            "content": content,
+            "clientRequestId": UUID().uuidString,
+        ]
+        if let replyToId { body["replyToId"] = replyToId }
+        _ = try await fetchEncryptedRawJSON(path: "/pc/comment/create", plainJSON: body, method: "POST")
+    }
+
+    /// 壁纸评论置顶/取消置顶：POST /pc/comment/pin {source:2, commentId, pinned}。
+    static func pinWallpaperComment(commentId: String, pinned: Bool) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/comment/pin",
+            plainJSON: ["source": 2, "commentId": commentId, "pinned": pinned],
+            method: "POST"
+        )
+    }
+
+    /// 删除评论：POST /pc/comment/delete {source, commentId}。
+    /// source 取值未实测：壁纸评论 = 2（按 create 的 source），帖子评论按 JS 形状传 1。
+    static func deleteComment(source: Int, commentId: String) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/comment/delete",
+            plainJSON: ["source": source, "commentId": commentId],
+            method: "POST"
+        )
+    }
+
+    /// 举报评论：POST /pc/comment/report {source, commentId, typeId, content}。
+    static func reportComment(source: Int, commentId: String, typeId: Int, content: String) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/comment/report",
+            plainJSON: ["source": source, "commentId": commentId, "typeId": typeId, "content": content],
+            method: "POST"
+        )
+    }
+
+    /// 举报类型：GET /pc/report/getReportType?type=1，已验证 7 个类型。
+    static func fetchReportTypes(type: Int) async throws -> [ReportType] {
+        let plainData = try await fetchPlainQueryRaw(
+            path: "/pc/report/getReportType",
+            queryItems: [URLQueryItem(name: "type", value: String(type))]
+        )
+        if let list = try? JSONDecoder().decode([ReportType].self, from: plainData) { return list }
+        if let wrapper = try? JSONDecoder().decode(ReportTypeList.self, from: plainData) {
+            return wrapper.list ?? []
+        }
+        throw APIError.invalidResponse
+    }
+
+    /// 发帖子评论：POST /pc/posts/comment/userComment {postsId, content, clientRequestId}。
+    static func createPostComment(postsId: Int, content: String) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/posts/comment/userComment",
+            plainJSON: ["postsId": postsId, "content": content, "clientRequestId": UUID().uuidString],
+            method: "POST"
+        )
+    }
+
+    /// 回复帖子评论：POST /pc/posts/comment/answerComment {dadId, content, clientRequestId}。
+    static func replyPostComment(dadId: String, content: String) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/posts/comment/answerComment",
+            plainJSON: ["dadId": dadId, "content": content, "clientRequestId": UUID().uuidString],
+            method: "POST"
+        )
+    }
+
+    /// 举报帖子：POST /pc/report/userReport {soType:1, typeId, postsId, content}。
+    static func reportPost(postsId: Int, typeId: Int, content: String) async throws {
+        _ = try await fetchEncryptedRawJSON(
+            path: "/pc/report/userReport",
+            plainJSON: ["soType": 1, "typeId": typeId, "postsId": postsId, "content": content],
+            method: "POST"
+        )
+    }
+
+    /// 帖子点赞 / 取消点赞（登录）。
+    static func togglePostLike(ptId: Int, active: Bool) async throws -> ViewerMutationResult {
+        try await mutateViewer(action: "post-like", id: String(ptId), active: active)
+    }
+
+    /// 帖子收藏 / 取消收藏（登录）。
+    static func togglePostFavorite(ptId: Int, active: Bool) async throws -> ViewerMutationResult {
+        try await mutateViewer(action: "post-favorite", id: String(ptId), active: active)
+    }
+
+    /// 评论点赞（登录；帖子评论）。
+    static func toggleCommentLike(commentId: String, active: Bool) async throws -> ViewerMutationResult {
+        try await mutateViewer(action: "comment-like", id: commentId, active: active)
+    }
+
+    /// 壁纸评论点赞（登录）。
+    static func toggleWallpaperCommentLike(commentId: String, active: Bool) async throws -> ViewerMutationResult {
+        try await mutateViewer(action: "wallpaper-comment-like", id: commentId, active: active)
+    }
+
+    /// 壁纸评论折叠回复：GET /pc/wallpaper/comment/replies?rootId=&size=20&cursor=。
+    /// 响应可能是 {items:[...]} 也可能是裸数组，两种都兼容。
+    static func fetchWallpaperCommentReplies(
+        rootId: String,
+        size: Int = 20,
+        cursor: String? = nil
+    ) async throws -> [WallpaperReply] {
+        var queryItems = [
+            URLQueryItem(name: "rootId", value: rootId),
+            URLQueryItem(name: "size", value: String(size)),
+        ]
+        if let cursor, !cursor.isEmpty {
+            queryItems.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        let plainData = try await fetchPlainQueryRaw(path: "/pc/wallpaper/comment/replies", queryItems: queryItems)
+        struct ReplyItems: Decodable { var items: [WallpaperReply] = [] }
+        struct ReplyList: Decodable { var list: [WallpaperReply] = [] }
+        if let result = try? JSONDecoder().decode(ReplyItems.self, from: plainData), !result.items.isEmpty {
+            return result.items
+        }
+        if let result = try? JSONDecoder().decode(ReplyList.self, from: plainData), !result.list.isEmpty {
+            return result.list
+        }
+        if let replies = try? JSONDecoder().decode([WallpaperReply].self, from: plainData) {
+            return replies
+        }
+        if let result = try? JSONDecoder().decode(WallpaperCommentListResult.self, from: plainData) {
+            return result.items.map { comment in
+                WallpaperReply(id: comment.id, rootId: rootId, uid: comment.uid, userName: comment.userName, userImg: comment.userImg, content: comment.content, likeCount: comment.likeCount, createTime: comment.createTime)
+            }
+        }
+        throw APIError.invalidResponse
+    }
+
+    // MARK: 兑换码（G25）
+
+    /// 兑换码：POST /pc/public/convert，{code} 明文不加密（站方 JS 确认），登录态。
+    /// 成功返回 1。
+    static func redeemCode(_ code: String) async throws -> Bool {
+        let result = try await postPlainJSON(path: "/pc/public/convert", body: ["code": code])
+        if let number = result as? NSNumber { return number.intValue == 1 }
+        if let string = result as? String { return string == "1" }
+        if let dict = result as? [String: Any], let value = dict["data"] as? NSNumber {
+            return value.intValue == 1
+        }
+        return false
+    }
+
+    // MARK: 发帖 / 上传 / 以图搜图（G4/G5/G6）
+
+    /// 发帖：POST /pc/posts/issuePosts，加密整个发帖体（fromIssue/fromHelpIssue + wallpaperData）。
+    /// 分享帖站方暂时发不了（issue 时站方会报错），调用方据此提示。
+    static func issuePost(body: [String: Any]) async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/posts/issuePosts", plainJSON: body, method: "POST")
+    }
+
+    /// 上传发布壁纸：POST /common/file/uploadWallpaper，multipart file + token。
+    static func uploadWallpaper(fileData: Data, filename: String, mimeType: String) async throws -> Any {
+        try await uploadFile(path: "/common/file/uploadWallpaper", fileData: fileData, filename: filename, mimeType: mimeType)
+    }
+
+    /// 换头像上传：POST /common/file/uploadHeadImg，multipart file + token。
+    static func uploadHeadImage(fileData: Data, filename: String, mimeType: String) async throws -> Any {
+        try await uploadFile(path: "/common/file/uploadHeadImg", fileData: fileData, filename: filename, mimeType: mimeType)
+    }
+
+    /// 通用图片上传：POST /common/file/uploadImg，multipart file + token。
+    static func uploadImage(fileData: Data, filename: String, mimeType: String) async throws -> Any {
+        try await uploadFile(path: "/common/file/uploadImg", fileData: fileData, filename: filename, mimeType: mimeType)
+    }
+
+    /// 打赏二维码图片上传：POST /pc/reward/uploadImg，multipart file + token。
+    static func uploadRewardImage(fileData: Data, filename: String, mimeType: String) async throws -> Any {
+        try await uploadFile(path: "/pc/reward/uploadImg", fileData: fileData, filename: filename, mimeType: mimeType)
+    }
+
+    /// 头像/资料图片配额：GET /common/file/profileImageQuota。
+    static func fetchProfileImageQuota() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/common/file/profileImageQuota")
+    }
+
+    /// 以图搜图：POST /pc/wallpaper/pictureSearch，multipart file，返回搜索 key 字符串。
+    static func pictureSearch(fileData: Data, filename: String, mimeType: String) async throws -> String {
+        let result = try await uploadFile(path: "/pc/wallpaper/pictureSearch", fileData: fileData, filename: filename, mimeType: mimeType)
+        if let string = result as? String, !string.isEmpty { return string }
+        if let dict = result as? [String: Any] {
+            for key in ["key", "imgSearch", "data"] {
+                if let string = dict[key] as? String, !string.isEmpty { return string }
+            }
+        }
+        throw APIError.invalidResponse
+    }
+
+    // MARK: 消息通知（G7）
+
+    /// 通知列表：GET /pc/notify/getPostsList?page=&type=&v=（明文 query，加密 envelope 响应）。
+    /// type：1 评论/回复、2 点赞/收藏、3 新增粉丝、0 收到帮助、5 我的通知、4 系统公告。
+    static func fetchNotifications(page: Int, type: Int) async throws -> NotificationListResult {
+        try await fetchPlainQuery(path: "/pc/notify/getPostsList", queryItems: [
+            URLQueryItem(name: "page", value: String(page)),
+            URLQueryItem(name: "type", value: String(type)),
+            URLQueryItem(name: "v", value: ""),
+        ])
+    }
+
+    /// 通知标记已读：GET /pc/notify/lookNtfy?type=&v=。永不抛错。
+    static func markNotificationsRead(type: Int) async {
+        _ = try? await fetchPlainQueryRaw(path: "/pc/notify/lookNtfy", queryItems: [
+            URLQueryItem(name: "type", value: String(type)),
+            URLQueryItem(name: "v", value: ""),
+        ])
+    }
+
+    /// 我的通知（userNotice）：GET /pc/userNotice/list?page=。
+    static func fetchUserNotices(page: Int) async throws -> NotificationListResult {
+        try await fetchPlainQuery(path: "/pc/userNotice/list", queryItems: [
+            URLQueryItem(name: "page", value: String(page)),
+        ])
+    }
+
+    /// 我的通知标记已读：POST /pc/userNotice/markRead {upToId}。永不抛错。
+    static func markUserNoticesRead(upToId: String) async {
+        _ = try? await fetchEncryptedRawJSON(
+            path: "/pc/userNotice/markRead",
+            plainJSON: ["upToId": upToId],
+            method: "POST"
+        )
+    }
+
+    // MARK: 任务中心完整版（G8）
+
+    /// 接取任务：POST /pc/userTask/acceptTask，data 是加密后的裸数字 taskId。
+    static func acceptTask(taskId: Int) async throws {
+        _ = try await fetchEncryptedData(path: "/pc/userTask/acceptTask", jsonString: String(taskId), method: "POST")
+    }
+
+    /// 领取奖励：POST /pc/userTask/claim，data 是加密后的裸数字 logId。
+    static func claimTask(logId: Int) async throws {
+        _ = try await fetchEncryptedData(path: "/pc/userTask/claim", jsonString: String(logId), method: "POST")
+    }
+
+    /// 待领取列表：GET /pc/userTask/getPendingClaims（原始 JSON，形状未定）。
+    static func fetchPendingClaims() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/userTask/getPendingClaims")
+    }
+
+    /// 领取记录：GET /pc/userTask/getRewardHistory?page=&rows=（原始 JSON，形状未定）。
+    static func fetchRewardHistory(page: Int, rows: Int = 12) async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/userTask/getRewardHistory", plainJSON: ["page": page, "rows": rows])
+    }
+
+    // MARK: 我的投稿管理（G9）
+
+    /// 我的投稿数据：GET /app/appUser/getUserPostsData，无参数，登录态。
+    static func fetchMyPostsData() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/app/appUser/getUserPostsData")
+    }
+
+    /// 待审核壁纸列表：POST /pc/wallpaper/getMyPendingWallpaperList，登录态。
+    static func fetchMyPendingWallpapers() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/wallpaper/getMyPendingWallpaperList", method: "POST")
+    }
+
+    /// 待审核帖子列表：POST /pc/posts/getMyPendingPostsList，登录态。
+    static func fetchMyPendingPosts() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/posts/getMyPendingPostsList", method: "POST")
+    }
+
+    /// 删除我分享的壁纸：POST /pc/wallpaper/deleteMyWallpaper，data 是加密后的 JSON 字符串 wtId。
+    static func deleteMyWallpaper(wtId: String) async throws {
+        _ = try await fetchEncryptedData(path: "/pc/wallpaper/deleteMyWallpaper", jsonString: "\"\(wtId)\"", method: "POST")
+    }
+
+    /// 删除我的帖子：POST /pc/posts/deleteMyPosts，data 是加密后的裸数字 ptId。
+    static func deleteMyPosts(ptId: Int) async throws {
+        _ = try await fetchEncryptedData(path: "/pc/posts/deleteMyPosts", jsonString: String(ptId), method: "POST")
+    }
+
+    // MARK: 他人主页 / 改资料（G10/G11）
+
+    /// 他人主页：GET /app/appUser/getUserProfileData，data 是加密后的 JSON 字符串 uid，已匿名验证。
+    static func fetchUserProfileData(uid: String) async throws -> UserProfileData {
+        let plainData = try await fetchEncryptedData(path: "/app/appUser/getUserProfileData", jsonString: "\"\(uid)\"")
+        do {
+            return try JSONDecoder().decode(UserProfileData.self, from: plainData)
+        } catch {
+            throw APIError.invalidResponse
+        }
+    }
+
+    /// 某人的壁纸：GET /pc/wallpaper/getUserWallpaperPageV2 {page, uid}，已匿名验证。
+    static func fetchUserWallpapers(page: Int, uid: String) async throws -> WallpaperListResult {
+        try await fetchEncrypted(path: "/pc/wallpaper/getUserWallpaperPageV2", plainJSON: ["page": page, "uid": uid])
+    }
+
+    /// 某人的帖子：GET /pc/posts/getUserPostsList（形状未实测，尽力而为，失败就隐藏该区）。
+    static func fetchUserPostsList(uid: String) async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/posts/getUserPostsList", plainJSON: ["uid": uid])
+    }
+
+    /// 改资料：GET /app/appUser/submitUserData，data 是加密后的完整资料 JSON，登录态。
+    static func submitUserData(fields: [String: Any]) async throws {
+        _ = try await fetchEncryptedData(path: "/app/appUser/submitUserData", plainJSON: fields)
+    }
+
+    // MARK: 打赏（G15）
+
+    /// 打赏页：GET /pc/reward/page/<slug>（原始 JSON，形状未定）。
+    static func fetchRewardPage(slug: String) async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/reward/page/\(slug)")
+    }
+
+    /// 我的打赏设置：GET /pc/reward/my（原始 JSON，形状未定）。
+    static func fetchMyReward() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/reward/my")
+    }
+
+    /// 保存打赏设置：POST /pc/reward/save（字段形状未定，按解析到的字段回传）。
+    static func saveReward(fields: [String: Any]) async throws {
+        _ = try await fetchEncryptedRawJSON(path: "/pc/reward/save", plainJSON: fields, method: "POST")
+    }
+
+    /// 删除打赏设置：POST /pc/reward/delete。
+    static func deleteReward(id: String) async throws {
+        _ = try await fetchEncryptedRawJSON(path: "/pc/reward/delete", plainJSON: ["id": id], method: "POST")
+    }
+
+    // MARK: 板块订阅（G19）
+
+    /// 板块关注态：GET /pc/forumBoard/viewer?board=（明文）。
+    static func fetchBoardViewer(slug: String) async throws -> BoardViewerState {
+        try await fetchPlainQuery(path: "/pc/forumBoard/viewer", queryItems: [
+            URLQueryItem(name: "board", value: slug),
+        ])
+    }
+
+    /// 我关注的板块：GET /pc/forumBoard/me。
+    static func fetchMyBoards() async throws -> Any {
+        try await fetchEncryptedRawJSON(path: "/pc/forumBoard/me")
+    }
+
+    /// 订阅 / 取消订阅板块：POST /pc/forumBoard/follow|unfollow，加密 {board: slug}。
+    static func toggleBoardFollow(slug: String, active: Bool) async throws -> BoardViewerState {
+        try await fetchEncrypted(
+            path: "/pc/forumBoard/\(active ? "follow" : "unfollow")",
+            plainJSON: ["board": slug],
+            method: "POST"
+        )
+    }
+
+    /// 板块已读：POST /pc/forumBoard/seen {board}。永不抛错。
+    static func markBoardSeen(slug: String) async {
+        _ = try? await fetchEncryptedRawJSON(
+            path: "/pc/forumBoard/seen",
+            plainJSON: ["board": slug],
+            method: "POST"
+        )
+    }
+
+    // MARK: Altcha 人机验证（G16）
+
+    /// Altcha 挑战：GET /pc/certify/challenge。先按明文 JSON 解，失败再按 envelope 解。
+    static func fetchCertifyChallenge() async throws -> AltchaChallenge {
+        let url = URL(string: apiBase + "/pc/certify/challenge")!
+        let data = try await fetchRawResponse(url: url)
+        if let challenge = try? JSONDecoder().decode(AltchaChallenge.self, from: data) {
+            return challenge
+        }
+        let plainData = try decryptEnvelope(data)
+        do {
+            return try JSONDecoder().decode(AltchaChallenge.self, from: plainData)
+        } catch {
+            throw APIError.invalidResponse
+        }
+    }
+
+    /// Altcha 验证：POST /pc/certify/verify，明文 JSON 体
+    /// {algorithm, challenge, number, salt, signature}。返回是否通过。
+    static func verifyCertify(number: Int, challenge: AltchaChallenge) async throws -> Bool {
+        let data = try await postRawJSON(path: "/pc/certify/verify", body: [
+            "algorithm": challenge.algorithm,
+            "challenge": challenge.challenge,
+            "number": number,
+            "salt": challenge.salt,
+            "signature": challenge.signature,
+        ])
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        if let verified = json["verified"] as? Bool { return verified }
+        if let status = json["status"] as? Int { return status == 200 }
+        if let status = json["status"] as? String { return status == "200" }
+        return false
     }
 }

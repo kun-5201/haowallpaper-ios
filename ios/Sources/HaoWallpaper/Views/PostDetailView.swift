@@ -9,6 +9,7 @@ struct PostDetailView: View {
     @EnvironmentObject private var authStore: AuthStore
 
     @State private var dto: PostDTO? = nil
+    @State private var response: PostDetailResponse? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
 
@@ -22,6 +23,30 @@ struct PostDetailView: View {
 
     @State private var showViewer = false
     @State private var viewerIndex = 0
+
+    // 点赞 / 收藏（G3）：本地乐观更新，服务端返回为准。
+    @State private var liked = false
+    @State private var favorited = false
+    @State private var likeDelta = 0
+    @State private var favorDelta = 0
+    @State private var isTogglingLike = false
+    @State private var isTogglingFavor = false
+
+    // 发评论 / 回复（G2）。
+    @State private var composerText = ""
+    @State private var replyTarget: PostComment? = nil
+    @State private var isSendingComment = false
+    @State private var commentError: String? = nil
+
+    // 评论点赞 / 举报 / 删除（G24）。
+    @State private var likedCommentIds: Set<String> = []
+    @State private var commentLikeDelta: [String: Int] = [:]
+    @State private var reportTarget: PostComment? = nil
+    @State private var showReportPost = false
+    @State private var deleteTarget: PostComment? = nil
+    @State private var isActing = false
+
+    @State private var showHelpIssue = false
 
     private var data: PostData? { dto?.postsData }
 
@@ -46,6 +71,46 @@ struct PostDetailView: View {
         }
         .sheet(isPresented: $showLogin) {
             WeChatLoginView()
+        }
+        .sheet(isPresented: $showHelpIssue) {
+            if let ptId = dto?.ptId {
+                IssuePostView(helpPtId: ptId)
+            }
+        }
+        .sheet(item: $reportTarget) { comment in
+            ReportSheet(
+                target: .comment(source: 1, commentId: comment.pctId ?? ""),
+                reportType: 2
+            )
+        }
+        .sheet(isPresented: $showReportPost) {
+            if let ptId = dto?.ptId {
+                ReportSheet(target: .post(ptId: ptId), reportType: 1)
+            }
+        }
+        .alert(
+            "确认删除",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            ),
+            presenting: deleteTarget
+        ) { comment in
+            Button("删除", role: .destructive) {
+                Task { await deleteComment(comment: comment) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("确定删除这条评论吗？删除后不可恢复。")
+        }
+        .navigationDestination(for: WallpaperItem.self) { item in
+            DetailView(item: item)
+        }
+        .navigationDestination(for: UserProfileTarget.self) { target in
+            UserProfileView(uid: target.uid, name: target.name)
+        }
+        .navigationDestination(for: ForumBoardTarget.self) { target in
+            BoardView(slug: target.slug)
         }
         .alert(
             "提示",
@@ -117,16 +182,48 @@ struct PostDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                    if let postsLikeCount = data.postsLikeCount {
-                        Text("点赞 \(postsLikeCount)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    Text("点赞 \((data.postsLikeCount ?? 0) + likeDelta)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text("收藏 \((data.postsFavorCount ?? 0) + favorDelta)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                // 点赞 / 收藏按钮（G3）。
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await toggleLike() }
+                    } label: {
+                        HStack {
+                            if isTogglingLike { ProgressView() }
+                            Image(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            Text(liked ? "已点赞" : "点赞")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    if let postsFavorCount = data.postsFavorCount {
-                        Text("收藏 \(postsFavorCount)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    .buttonStyle(.bordered)
+                    .foregroundColor(liked ? .accentColor : .primary)
+                    .disabled(isTogglingLike)
+
+                    Button {
+                        Task { await toggleFavorite() }
+                    } label: {
+                        HStack {
+                            if isTogglingFavor { ProgressView() }
+                            Image(systemName: favorited ? "star.fill" : "star")
+                            Text(favorited ? "已收藏" : "收藏")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .foregroundColor(favorited ? .orange : .primary)
+                    .disabled(isTogglingFavor)
+
+                    Button("举报") {
+                        showReportPost = true
+                    }
+                    .buttonStyle(.bordered)
                 }
 
                 // AI 介绍：有值才显示。
@@ -146,7 +243,7 @@ struct PostDetailView: View {
                         .font(.body)
                 }
 
-                // 所属板块 chips。
+                // 所属板块 chips：点按进板块页。
                 if !data.boards.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("所属板块")
@@ -155,12 +252,120 @@ struct PostDetailView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(Array(data.boards.enumerated()), id: \.offset) { _, board in
-                                    Text(board.name ?? board.slug ?? "板块")
-                                        .font(.caption)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(Color.gray.opacity(0.15))
-                                        .cornerRadius(14)
+                                    if let slug = board.slug, !slug.isEmpty {
+                                        NavigationLink(value: ForumBoardTarget(slug: slug)) {
+                                            Text(board.name ?? slug)
+                                                .font(.caption)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(Color.gray.opacity(0.15))
+                                                .cornerRadius(14)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Text(board.name ?? "板块")
+                                            .font(.caption)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(Color.gray.opacity(0.15))
+                                            .cornerRadius(14)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 求助流（G23）：求助帖的获助壁纸 + 给求助帖传图入口。
+                if data.postsType == 3, !data.helpImgData.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("获助壁纸如下")
+                            .font(.headline)
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            ForEach(Array(data.helpImgData.enumerated()), id: \.offset) { _, helpItem in
+                                if let wtId = helpItem.wtId {
+                                    NavigationLink(value: WallpaperItem(
+                                        wtId: wtId,
+                                        type: helpItem.type ?? 0,
+                                        fileId: helpItem.fileId,
+                                        labelList: helpItem.labels
+                                    )) {
+                                        RemoteImageView(url: croppingURL(helpItem.fileId))
+                                            .aspectRatio(9.0 / 16.0, contentMode: .fill)
+                                            .clipped()
+                                            .cornerRadius(8)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        Button {
+                            if authStore.isLoggedIn {
+                                showHelpIssue = true
+                            } else {
+                                showLogin = true
+                            }
+                        } label: {
+                            Label("给求助帖传图", systemImage: "photo.on.rectangle.angled")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                // 作者其他帖子（G23）。
+                if let otherPosts = response?.repUserPostsDataDTO, !otherPosts.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("作者其他帖子")
+                            .font(.headline)
+                        ForEach(Array(otherPosts.enumerated()), id: \.offset) { _, post in
+                            let row = HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(post.postsTitle ?? "无标题")
+                                        .font(.subheadline)
+                                        .lineLimit(2)
+                                    HStack(spacing: 12) {
+                                        if let commentCount = post.commentCount {
+                                            Text("评论 \(commentCount)")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        if let likeCount = post.postsLikeCount {
+                                            Text("点赞 \(likeCount)")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                            if let codeId = post.codeId, !codeId.isEmpty {
+                                NavigationLink(value: ForumPostTarget(codeId: codeId)) {
+                                    row
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                row
+                            }
+                            Divider()
+                        }
+                    }
+                }
+
+                // 作者热门壁纸（G23）。
+                if let topWallpapers = response?.repUserTopWapDTO, !topWallpapers.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("作者热门壁纸")
+                            .font(.headline)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(topWallpapers) { wallpaper in
+                                    NavigationLink(value: wallpaper) {
+                                        WallpaperCardView(item: wallpaper, kind: .tall)
+                                            .frame(width: 120)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -177,15 +382,21 @@ struct PostDetailView: View {
         }
     }
 
-    /// 作者行：头像、名字、简介，右侧关注按钮。
+    /// 作者行：头像、名字、简介，右侧关注按钮。名字可点进他人主页。
     private func authorRow(author: PostAuthor) -> some View {
         HStack(spacing: 12) {
-            RemoteImageView(url: croppingURL(author.userImg))
-                .frame(width: 44, height: 44)
-                .clipShape(Circle())
+            AvatarImage(fileId: author.userImg, size: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(author.userName ?? "匿名用户")
-                    .font(.subheadline)
+                if let uid = author.postsUserId, !uid.isEmpty {
+                    NavigationLink(value: UserProfileTarget(uid: uid, name: author.userName)) {
+                        Text(author.userName ?? "匿名用户")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(author.userName ?? "匿名用户")
+                        .font(.subheadline)
+                }
                 if let userBrief = author.userBrief, !userBrief.isEmpty {
                     Text(userBrief)
                         .font(.caption)
@@ -214,6 +425,7 @@ struct PostDetailView: View {
     }
 
     /// 帖子评论：失败显示「评论暂不可用」，不阻塞正文。
+    /// 发评论 / 回复（G2）、点赞 / 举报 / 删除（G24）都在这里。
     private func commentsSection(data: PostData) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -226,6 +438,40 @@ struct PostDetailView: View {
                 }
                 Spacer()
             }
+
+            // 发评论框。
+            VStack(alignment: .leading, spacing: 6) {
+                if let replyTarget {
+                    HStack {
+                        Text("回复 @\(replyTarget.userName ?? "匿名用户")")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("取消") {
+                            self.replyTarget = nil
+                        }
+                        .font(.caption)
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField(replyTarget == nil ? "写下你的评论…" : "写下回复…", text: $composerText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...4)
+                    Button {
+                        Task { await sendComment() }
+                    } label: {
+                        if isSendingComment { ProgressView() } else { Text("发送") }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isSendingComment || composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let commentError {
+                    Text(commentError)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             if commentsFailed {
                 Text("评论暂不可用")
                     .font(.subheadline)
@@ -245,9 +491,7 @@ struct PostDetailView: View {
 
     private func commentRow(comment: PostComment) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            RemoteImageView(url: croppingURL(comment.userImg))
-                .frame(width: 36, height: 36)
-                .clipShape(Circle())
+            AvatarImage(fileId: comment.userImg, size: 36)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(comment.userName ?? "匿名用户")
@@ -264,17 +508,40 @@ struct PostDetailView: View {
                         .font(.subheadline)
                 }
                 HStack(spacing: 12) {
-                    if let likeCount = comment.likeCount {
-                        Text("点赞 \(likeCount)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    Button {
+                        Task { await toggleCommentLike(comment: comment) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: (comment.pctId.map { likedCommentIds.contains($0) } ?? false) ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            Text("点赞 \((comment.likeCount ?? 0) + (comment.pctId.map { commentLikeDelta[$0] ?? 0 } ?? 0))")
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .foregroundColor((comment.pctId.map { likedCommentIds.contains($0) } ?? false) ? .accentColor : .secondary)
+                    Button("回复") {
+                        replyTarget = comment
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.secondary)
+                    if comment.uid == authStore.userCode {
+                        Button("删除") {
+                            deleteTarget = comment
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundColor(.red)
+                    }
+                    Button("举报") {
+                        reportTarget = comment
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.secondary)
                     if let answerCount = comment.answerCount, answerCount > 0 {
                         Text("回复 \(answerCount)")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
+                .font(.caption)
             }
         }
         .padding(.vertical, 4)
@@ -328,12 +595,15 @@ struct PostDetailView: View {
         defer { isLoading = false }
         errorMessage = nil
         do {
-            let response = try await HaoAPI.fetchPostDetail(codeId: codeId)
-            guard let fetched = response.postsDTO, fetched.postsData != nil else {
+            let fetchedResponse = try await HaoAPI.fetchPostDetail(codeId: codeId)
+            guard let fetched = fetchedResponse.postsDTO, fetched.postsData != nil else {
                 errorMessage = "帖子内容为空"
                 return
             }
+            response = fetchedResponse
             dto = fetched
+            liked = fetched.postsData?.isLike ?? false
+            favorited = fetched.postsData?.isFavor ?? false
             if let ptId = fetched.ptId {
                 await HaoAPI.recordPostView(ptId: ptId)
             }
@@ -353,8 +623,148 @@ struct PostDetailView: View {
         }
         do {
             comments = try await HaoAPI.fetchPostComments(dataId: ptId)
+            for comment in comments {
+                if let id = comment.pctId, comment.isLike == true {
+                    likedCommentIds.insert(id)
+                }
+            }
         } catch {
             commentsFailed = true
+        }
+    }
+
+    // MARK: - 点赞 / 收藏 / 评论（G2/G3/G24）
+
+    private func toggleLike() async {
+        guard let ptId = dto?.ptId, !isTogglingLike else { return }
+        guard authStore.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        isTogglingLike = true
+        defer { isTogglingLike = false }
+        let newValue = !liked
+        liked = newValue
+        likeDelta += newValue ? 1 : -1
+        do {
+            let result = try await HaoAPI.togglePostLike(ptId: ptId, active: newValue)
+            liked = result.active
+            if result.active != newValue {
+                likeDelta -= newValue ? 1 : -1
+            }
+        } catch {
+            liked = !newValue
+            likeDelta -= newValue ? 1 : -1
+            alertMessage = (error as? LocalizedError)?.errorDescription ?? "点赞失败"
+        }
+    }
+
+    private func toggleFavorite() async {
+        guard let ptId = dto?.ptId, !isTogglingFavor else { return }
+        guard authStore.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        isTogglingFavor = true
+        defer { isTogglingFavor = false }
+        let newValue = !favorited
+        favorited = newValue
+        favorDelta += newValue ? 1 : -1
+        do {
+            let result = try await HaoAPI.togglePostFavorite(ptId: ptId, active: newValue)
+            favorited = result.active
+            if result.active != newValue {
+                favorDelta -= newValue ? 1 : -1
+            }
+        } catch {
+            favorited = !newValue
+            favorDelta -= newValue ? 1 : -1
+            alertMessage = (error as? LocalizedError)?.errorDescription ?? "收藏失败"
+        }
+    }
+
+    private func sendComment() async {
+        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isSendingComment else { return }
+        guard authStore.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        isSendingComment = true
+        commentError = nil
+        defer { isSendingComment = false }
+        do {
+            if let replyId = replyTarget?.pctId {
+                try await HaoAPI.replyPostComment(dadId: replyId, content: text)
+            } else if let ptId = dto?.ptId {
+                try await HaoAPI.createPostComment(postsId: ptId, content: text)
+            } else {
+                return
+            }
+            composerText = ""
+            replyTarget = nil
+            await loadComments(ptId: dto?.ptId)
+        } catch let error as APIError {
+            if case .notLoggedIn = error {
+                authStore.logout()
+                showLogin = true
+            } else {
+                commentError = error.errorDescription
+            }
+        } catch {
+            commentError = error.localizedDescription
+        }
+    }
+
+    private func toggleCommentLike(comment: PostComment) async {
+        guard let id = comment.pctId, !id.isEmpty else { return }
+        guard authStore.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        let currentlyLiked = likedCommentIds.contains(id)
+        if currentlyLiked {
+            likedCommentIds.remove(id)
+            commentLikeDelta[id, default: 0] -= 1
+        } else {
+            likedCommentIds.insert(id)
+            commentLikeDelta[id, default: 0] += 1
+        }
+        do {
+            let result = try await HaoAPI.toggleCommentLike(commentId: id, active: !currentlyLiked)
+            if result.active != !currentlyLiked {
+                if currentlyLiked {
+                    likedCommentIds.insert(id)
+                    commentLikeDelta[id, default: 0] += 1
+                } else {
+                    likedCommentIds.remove(id)
+                    commentLikeDelta[id, default: 0] -= 1
+                }
+            }
+        } catch {
+            if currentlyLiked {
+                likedCommentIds.insert(id)
+                commentLikeDelta[id, default: 0] += 1
+            } else {
+                likedCommentIds.remove(id)
+                commentLikeDelta[id, default: 0] -= 1
+            }
+            alertMessage = (error as? LocalizedError)?.errorDescription ?? "点赞失败"
+        }
+    }
+
+    private func deleteComment(comment: PostComment) async {
+        guard let id = comment.pctId, !id.isEmpty, !isActing else { return }
+        isActing = true
+        defer { isActing = false }
+        do {
+            try await HaoAPI.deleteComment(source: 1, commentId: id)
+            comments.removeAll { $0.pctId == id }
+            deleteTarget = nil
+        } catch let error as APIError {
+            alertMessage = error.errorDescription
+        } catch {
+            alertMessage = error.localizedDescription
         }
     }
 

@@ -92,6 +92,29 @@ struct WallpaperItem: Identifiable, Codable, Hashable {
         thumbTiers = try? container.decode([String].self, forKey: .thumbTiers)
     }
 
+    /// 手工拼一个列表项（作者热门壁纸、求助获助图等只有 wtId/fileId/labels 的地方用）。
+    init(wtId: String, type: Int = 0, userId: String? = nil, fileId: String? = nil,
+         labelList: [String] = [], thumbPath: String? = nil, previewPath: String? = nil,
+         videoPath: String? = nil, downCount: String? = nil, favorCount: String? = nil) {
+        self.wtId = wtId
+        self.type = type
+        self.userId = userId
+        self.fileId = fileId
+        self.fileMb = nil
+        self.typeId = nil
+        self.colorId = nil
+        self.rw = nil
+        self.rh = nil
+        self.createTime = nil
+        self.labelList = labelList
+        self.downCount = downCount
+        self.favorCount = favorCount
+        self.thumbPath = thumbPath
+        self.previewPath = previewPath
+        self.videoPath = videoPath
+        self.thumbTiers = nil
+    }
+
     /// 动态壁纸：type 3~6，或带 videoPath。
     var isVideo: Bool { type >= 3 || videoPath != nil }
 
@@ -615,17 +638,21 @@ struct ForumBoardList: Decodable {
 }
 
 /// 帖子详情（getPostsDetails 解密后）。
-/// repUserPostsDataDTO / repUserTopWapDTO 形状未实测，不建模。
+/// repUserPostsDataDTO：作者其他帖子；repUserTopWapDTO：作者热门壁纸（按 WallpaperItem 解）。
 struct PostDetailResponse: Decodable {
     var postsDTO: PostDTO?
+    var repUserPostsDataDTO: [RepUserPost] = []
+    var repUserTopWapDTO: [WallpaperItem] = []
 
     enum CodingKeys: String, CodingKey {
-        case postsDTO
+        case postsDTO, repUserPostsDataDTO, repUserTopWapDTO
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         postsDTO = try? container.decode(PostDTO.self, forKey: .postsDTO)
+        repUserPostsDataDTO = (try? container.decode([RepUserPost].self, forKey: .repUserPostsDataDTO)) ?? []
+        repUserTopWapDTO = (try? container.decode([WallpaperItem].self, forKey: .repUserTopWapDTO)) ?? []
     }
 }
 
@@ -665,7 +692,7 @@ struct PostAI: Decodable {
     }
 }
 
-/// 帖子主体数据。helpImgData 形状未实测，不建模。
+/// 帖子主体数据。helpImgData：求助帖获助的壁纸（按 ForumWallpaperItem 形状解）。
 struct PostData: Decodable {
     var ai: PostAI?
     var boardCategory: String?
@@ -674,6 +701,7 @@ struct PostData: Decodable {
     var createTime: String?
     var downloads: Int?
     var downloads7d: Int?
+    var helpImgData: [ForumWallpaperItem] = []
     var imgData: [PostImage] = []
     var isFavor: Bool?
     var isFollow: Bool?
@@ -689,7 +717,7 @@ struct PostData: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case ai, boardCategory, boards, commentCount, createTime, downloads, downloads7d
-        case imgData, isFavor, isFollow, isLike, lookCount, pin, postContent
+        case helpImgData, imgData, isFavor, isFollow, isLike, lookCount, pin, postContent
         case postsFavorCount, postsLikeCount, postsSeoTitle, postsTitle, postsType
     }
 
@@ -702,6 +730,7 @@ struct PostData: Decodable {
         createTime = LenientDecode.string(container, forKey: .createTime)
         downloads = LenientDecode.int(container, forKey: .downloads)
         downloads7d = LenientDecode.int(container, forKey: .downloads7d)
+        helpImgData = (try? container.decode([ForumWallpaperItem].self, forKey: .helpImgData)) ?? []
         imgData = (try? container.decode([PostImage].self, forKey: .imgData)) ?? []
         isFavor = LenientDecode.bool(container, forKey: .isFavor)
         isFollow = LenientDecode.bool(container, forKey: .isFollow)
@@ -784,7 +813,8 @@ struct PostAuthor: Decodable {
 }
 
 /// 帖子评论（getPostsCommentList 的一项）。
-struct PostComment: Decodable {
+struct PostComment: Decodable, Identifiable {
+    var id: String? { pctId }
     var answerCount: Int?
     var content: String?
     var createTime: String?
@@ -821,7 +851,7 @@ struct PostComment: Decodable {
 }
 
 /// 壁纸评论（comment/list 的 items 一项）。
-struct WallpaperComment: Decodable {
+struct WallpaperComment: Decodable, Identifiable {
     var id: String?
     var state: Int?
     var uid: String?
@@ -829,6 +859,7 @@ struct WallpaperComment: Decodable {
     var userImg: String?
     var content: String?
     var likeCount: Int?
+    var isLike: Bool?
     var replyCount: Int?
     var pinned: Bool?
     var foldedCount: Int?
@@ -837,7 +868,7 @@ struct WallpaperComment: Decodable {
     var replies: [WallpaperReply] = []
 
     enum CodingKeys: String, CodingKey {
-        case id, state, uid, userName, userImg, content, likeCount, replyCount
+        case id, state, uid, userName, userImg, content, likeCount, isLike, replyCount
         case pinned, foldedCount, foldedReplyCount, createTime, replies
     }
 
@@ -850,6 +881,7 @@ struct WallpaperComment: Decodable {
         userImg = LenientDecode.string(container, forKey: .userImg)
         content = LenientDecode.string(container, forKey: .content)
         likeCount = LenientDecode.int(container, forKey: .likeCount)
+        isLike = LenientDecode.bool(container, forKey: .isLike)
         replyCount = LenientDecode.int(container, forKey: .replyCount)
         pinned = LenientDecode.bool(container, forKey: .pinned)
         foldedCount = LenientDecode.int(container, forKey: .foldedCount)
@@ -884,6 +916,19 @@ struct WallpaperReply: Decodable {
         content = LenientDecode.string(container, forKey: .content)
         likeCount = LenientDecode.int(container, forKey: .likeCount)
         createTime = LenientDecode.string(container, forKey: .createTime)
+    }
+
+    /// 手工拼一条回复（折叠回复接口按评论形状返回时转换用）。
+    init(id: String?, rootId: String?, uid: String?, userName: String?, userImg: String?,
+         content: String?, likeCount: Int?, createTime: String?) {
+        self.id = id
+        self.rootId = rootId
+        self.uid = uid
+        self.userName = userName
+        self.userImg = userImg
+        self.content = content
+        self.likeCount = likeCount
+        self.createTime = createTime
     }
 }
 
@@ -1019,5 +1064,690 @@ struct ViewerUserState: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         followed = LenientDecode.bool(container, forKey: .followed)
         isSelf = LenientDecode.bool(container, forKey: .isSelf)
+    }
+}
+
+// MARK: - v2.1.0 新增（2026-12-01 查站方 JS / 实测确认形状；全部字段可选 / lenient，解码失败不崩）
+
+/// 原始 JSON 的宽容读取（任务中心、我的投稿、打赏设置等形状未定的接口用；
+/// 不要编模型，先按真实字段解析，解析不到就隐藏那块 UI）。
+enum RawJSON {
+    /// 从原始 JSON 里抠数组：本身就是数组，或 dict 里 list/tasks/items/data/records 任一键。
+    static func array(_ raw: Any, keys: [String] = ["list", "tasks", "items", "data", "records"]) -> [[String: Any]]? {
+        if let array = raw as? [[String: Any]] { return array }
+        if let dict = raw as? [String: Any] {
+            for key in keys {
+                if let array = dict[key] as? [[String: Any]] { return array }
+            }
+        }
+        return nil
+    }
+
+    static func string(_ dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = dict[key] as? String, !value.isEmpty { return value }
+            if let value = dict[key] as? NSNumber { return value.stringValue }
+        }
+        return nil
+    }
+
+    static func int(_ dict: [String: Any], keys: [String]) -> Int? {
+        for key in keys {
+            if let value = dict[key] as? Int { return value }
+            if let value = dict[key] as? NSNumber { return value.intValue }
+            if let value = dict[key] as? String, let number = Int(value) { return number }
+        }
+        return nil
+    }
+
+    static func bool(_ dict: [String: Any], keys: [String]) -> Bool? {
+        for key in keys {
+            if let value = dict[key] as? Bool { return value }
+            if let value = dict[key] as? NSNumber { return value.boolValue }
+            if let value = dict[key] as? String {
+                if value == "true" || value == "1" { return true }
+                if value == "false" || value == "0" { return false }
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: 详情页真数据（G12/G13/G14）
+
+/// 壁纸详情（getWallpaperDetails 解密后，已匿名验证）：
+/// {commentCount, esUserList(6), esWallpaperDetails, fromPosts, previewPath, thumbPath,
+/// wallpaperRecommendList(28), wallpaperRestData}。
+struct WallpaperDetailsResponse: Decodable {
+    var commentCount: Int?
+    var esUserList: [EsUserItem] = []
+    var esWallpaperDetails: EsWallpaperDetails?
+    var fromPosts: [RepUserPost] = []
+    var previewPath: String?
+    var thumbPath: String?
+    var wallpaperRecommendList: [WallpaperItem] = []
+    var wallpaperRestData: WallpaperRestData?
+
+    enum CodingKeys: String, CodingKey {
+        case commentCount, esUserList, esWallpaperDetails, fromPosts
+        case previewPath, thumbPath, wallpaperRecommendList, wallpaperRestData
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        commentCount = LenientDecode.int(container, forKey: .commentCount)
+        esUserList = (try? container.decode([EsUserItem].self, forKey: .esUserList)) ?? []
+        esWallpaperDetails = try? container.decode(EsWallpaperDetails.self, forKey: .esWallpaperDetails)
+        fromPosts = (try? container.decode([RepUserPost].self, forKey: .fromPosts)) ?? []
+        previewPath = LenientDecode.string(container, forKey: .previewPath)
+        thumbPath = LenientDecode.string(container, forKey: .thumbPath)
+        wallpaperRecommendList = (try? container.decode([WallpaperItem].self, forKey: .wallpaperRecommendList)) ?? []
+        wallpaperRestData = try? container.decode(WallpaperRestData.self, forKey: .wallpaperRestData)
+    }
+}
+
+/// 详情里的作者/标签等其余信息（已验证字段）。
+struct WallpaperRestData: Decodable {
+    var uid: String?
+    var userName: String?
+    var userImg: String?
+    var userBrief: String?
+    var fansCount: Int?
+    var isFollow: Bool?
+    var isThis: Bool?
+    var rewardEnabled: Bool?
+    var colorName: String?
+    var colorCode: String?
+    var facets: [String] = []
+    var typeName: String?
+    var seoTitle: String?
+    var shareCount: Int?
+    var downloadedCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case uid, userName, userImg, userBrief, fansCount, isFollow, isThis
+        case rewardEnabled, colorName, colorCode, facets, typeName, seoTitle
+        case shareCount, downloadedCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uid = LenientDecode.string(container, forKey: .uid)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        userBrief = LenientDecode.string(container, forKey: .userBrief)
+        fansCount = LenientDecode.int(container, forKey: .fansCount)
+        isFollow = LenientDecode.bool(container, forKey: .isFollow)
+        isThis = LenientDecode.bool(container, forKey: .isThis)
+        rewardEnabled = LenientDecode.bool(container, forKey: .rewardEnabled)
+        colorName = LenientDecode.string(container, forKey: .colorName)
+        colorCode = LenientDecode.string(container, forKey: .colorCode)
+        if let strings = try? container.decode([String].self, forKey: .facets) {
+            facets = strings
+        } else if let objects = try? container.decode([ForumLabel].self, forKey: .facets) {
+            facets = objects.compactMap { $0.labelName }
+        } else {
+            facets = []
+        }
+        typeName = LenientDecode.string(container, forKey: .typeName)
+        seoTitle = LenientDecode.string(container, forKey: .seoTitle)
+        shareCount = LenientDecode.int(container, forKey: .shareCount)
+        downloadedCount = LenientDecode.int(container, forKey: .downloadedCount)
+    }
+}
+
+/// 详情里的 esWallpaperDetails（壁纸本体信息，字段与列表项基本一致）。
+struct EsWallpaperDetails: Decodable {
+    var wtId: String?
+    var type: Int?
+    var fileId: String?
+    var labelList: [String] = []
+    var previewPath: String?
+    var thumbPath: String?
+    var createTime: String?
+    var downCount: String?
+    var favorCount: String?
+
+    enum CodingKeys: String, CodingKey {
+        case wtId, type, fileId, labelList, previewPath, thumbPath
+        case createTime, downCount, favorCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        wtId = LenientDecode.string(container, forKey: .wtId)
+        type = LenientDecode.int(container, forKey: .type)
+        fileId = LenientDecode.string(container, forKey: .fileId)
+        if let strings = try? container.decode([String].self, forKey: .labelList) {
+            labelList = strings
+        } else if let objects = try? container.decode([ForumLabel].self, forKey: .labelList) {
+            labelList = objects.compactMap { $0.labelName }
+        } else {
+            labelList = []
+        }
+        previewPath = LenientDecode.string(container, forKey: .previewPath)
+        thumbPath = LenientDecode.string(container, forKey: .thumbPath)
+        createTime = LenientDecode.string(container, forKey: .createTime)
+        downCount = LenientDecode.string(container, forKey: .downCount)
+        favorCount = LenientDecode.string(container, forKey: .favorCount)
+    }
+}
+
+/// 详情里的 esUserList 一项（相关用户，uid 未实测，按常见键解）。
+struct EsUserItem: Decodable {
+    var uid: String?
+    var userName: String?
+    var userImg: String?
+    var userBrief: String?
+
+    enum CodingKeys: String, CodingKey {
+        case uid, userId, userName, userImg, userBrief
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uid = LenientDecode.string(container, forKey: .uid)
+            ?? LenientDecode.string(container, forKey: .userId)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        userBrief = LenientDecode.string(container, forKey: .userBrief)
+    }
+}
+
+// MARK: 他人主页（G10）
+
+/// 他人主页（getUserProfileData 解密后，已匿名验证）：
+/// {address, fansList, favoritesList, followList, isFollow, isThis, likeList,
+/// repUserCount{downloadedCount, fansCount, followCount, likeCount, lookCount,
+/// postsCount, shareCount}, rewardEnabled, userBgImg, userBrief, userImg, userName}。
+struct UserProfileData: Decodable {
+    var address: String?
+    var fansList: [ProfilePersonItem] = []
+    var favoritesList: [WallpaperItem] = []
+    var followList: [ProfilePersonItem] = []
+    var isFollow: Bool?
+    var isThis: Bool?
+    var likeList: [WallpaperItem] = []
+    var repUserCount: UserCountData?
+    var rewardEnabled: Bool?
+    var userBgImg: String?
+    var userBrief: String?
+    var userImg: String?
+    var userName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case address, fansList, favoritesList, followList, isFollow, isThis
+        case likeList, repUserCount, rewardEnabled, userBgImg, userBrief, userImg, userName
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        address = LenientDecode.string(container, forKey: .address)
+        fansList = (try? container.decode([ProfilePersonItem].self, forKey: .fansList)) ?? []
+        favoritesList = (try? container.decode([WallpaperItem].self, forKey: .favoritesList)) ?? []
+        followList = (try? container.decode([ProfilePersonItem].self, forKey: .followList)) ?? []
+        isFollow = LenientDecode.bool(container, forKey: .isFollow)
+        isThis = LenientDecode.bool(container, forKey: .isThis)
+        likeList = (try? container.decode([WallpaperItem].self, forKey: .likeList)) ?? []
+        repUserCount = try? container.decode(UserCountData.self, forKey: .repUserCount)
+        rewardEnabled = LenientDecode.bool(container, forKey: .rewardEnabled)
+        userBgImg = LenientDecode.string(container, forKey: .userBgImg)
+        userBrief = LenientDecode.string(container, forKey: .userBrief)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        userName = LenientDecode.string(container, forKey: .userName)
+    }
+
+    var userBgURL: URL? {
+        guard let userBgImg, !userBgImg.isEmpty else { return nil }
+        if userBgImg.hasPrefix("http") { return URL(string: userBgImg) }
+        return URL(string: HaoAPI.cdnBase + userBgImg)
+    }
+
+    var userImgURL: URL? {
+        guard let userImg, !userImg.isEmpty else { return nil }
+        if userImg.hasPrefix("http") { return URL(string: userImg) }
+        return URL(string: HaoAPI.cdnBase + userImg)
+    }
+}
+
+/// 主页里的计数：{downloadedCount, fansCount, followCount, likeCount,
+/// lookCount, postsCount, shareCount}。
+struct UserCountData: Decodable {
+    var downloadedCount: Int?
+    var fansCount: Int?
+    var followCount: Int?
+    var likeCount: Int?
+    var lookCount: Int?
+    var postsCount: Int?
+    var shareCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case downloadedCount, fansCount, followCount, likeCount
+        case lookCount, postsCount, shareCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        downloadedCount = LenientDecode.int(container, forKey: .downloadedCount)
+        fansCount = LenientDecode.int(container, forKey: .fansCount)
+        followCount = LenientDecode.int(container, forKey: .followCount)
+        likeCount = LenientDecode.int(container, forKey: .likeCount)
+        lookCount = LenientDecode.int(container, forKey: .lookCount)
+        postsCount = LenientDecode.int(container, forKey: .postsCount)
+        shareCount = LenientDecode.int(container, forKey: .shareCount)
+    }
+}
+
+/// 主页粉丝 / 关注列表里的一项（uid 键名未实测，常见键都试）。
+struct ProfilePersonItem: Decodable, Hashable {
+    var uid: String?
+    var userName: String?
+    var userImg: String?
+    var userBrief: String?
+
+    enum CodingKeys: String, CodingKey {
+        case uid, userId, postsUserId, userName, userImg, userBrief
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uid = LenientDecode.string(container, forKey: .uid)
+            ?? LenientDecode.string(container, forKey: .userId)
+            ?? LenientDecode.string(container, forKey: .postsUserId)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        userBrief = LenientDecode.string(container, forKey: .userBrief)
+    }
+
+    var userImgURL: URL? {
+        guard let userImg, !userImg.isEmpty else { return nil }
+        if userImg.hasPrefix("http") { return URL(string: userImg) }
+        return URL(string: HaoAPI.cdnBase + userImg)
+    }
+}
+
+// MARK: 论坛帖子列表（G21/G30）
+
+/// 论坛帖子列表的一项（getPostsList 的 list 项，字段按 PostData + 列表常见键解）。
+struct ForumPostListItem: Decodable, Identifiable, Hashable {
+    var ptId: Int?
+    var codeId: String?
+    var postsTitle: String?
+    var postsUserId: String?
+    var userName: String?
+    var userImg: String?
+    var createTime: String?
+    var commentCount: Int?
+    var postsLikeCount: Int?
+    var postsFavorCount: Int?
+    var lookCount: Int?
+    var downloads: Int?
+    var postsType: Int?
+    var imgData: [PostImage] = []
+    var isLike: Bool?
+    var isFavor: Bool?
+
+    var id: String { codeId ?? (ptId.map(String.init) ?? UUID().uuidString) }
+
+    enum CodingKeys: String, CodingKey {
+        case ptId, codeId, ptCodeId, postsTitle, postsUserId, userName, userImg, createTime
+        case commentCount, postsLikeCount, postsFavorCount, lookCount, downloads
+        case postsType, imgData, isLike, isFavor
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ptId = LenientDecode.int(container, forKey: .ptId)
+        codeId = LenientDecode.string(container, forKey: .codeId)
+            ?? LenientDecode.string(container, forKey: .ptCodeId)
+        postsTitle = LenientDecode.string(container, forKey: .postsTitle)
+        postsUserId = LenientDecode.string(container, forKey: .postsUserId)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        createTime = LenientDecode.string(container, forKey: .createTime)
+        commentCount = LenientDecode.int(container, forKey: .commentCount)
+        postsLikeCount = LenientDecode.int(container, forKey: .postsLikeCount)
+        postsFavorCount = LenientDecode.int(container, forKey: .postsFavorCount)
+        lookCount = LenientDecode.int(container, forKey: .lookCount)
+        downloads = LenientDecode.int(container, forKey: .downloads)
+        postsType = LenientDecode.int(container, forKey: .postsType)
+        imgData = (try? container.decode([PostImage].self, forKey: .imgData)) ?? []
+        isLike = LenientDecode.bool(container, forKey: .isLike)
+        isFavor = LenientDecode.bool(container, forKey: .isFavor)
+    }
+
+    var userImgURL: URL? {
+        guard let userImg, !userImg.isEmpty else { return nil }
+        if userImg.hasPrefix("http") { return URL(string: userImg) }
+        return URL(string: HaoAPI.cdnBase + userImg)
+    }
+
+    var coverFileId: String? { imgData.first?.fileId }
+
+    var postsTypeLabel: String {
+        switch postsType {
+        case 1: return "分享"
+        case 2: return "日常"
+        case 3: return "求助"
+        default: return "帖子"
+        }
+    }
+}
+
+/// 论坛帖子列表响应：{list, hasMore, total?, pages?}。
+struct ForumPostListResult: Decodable {
+    var list: [ForumPostListItem] = []
+    var hasMore: Bool?
+    var total: Int?
+    var pages: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case list, hasMore, total, pages
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        list = (try? container.decode([ForumPostListItem].self, forKey: .list)) ?? []
+        hasMore = LenientDecode.bool(container, forKey: .hasMore)
+        total = LenientDecode.int(container, forKey: .total)
+        pages = LenientDecode.int(container, forKey: .pages)
+    }
+}
+
+// MARK: 消息通知（G7）
+
+/// 通知列表的一项（getPostsList / userNotice/list 的 list 项）。
+/// 字段按站方通知页 JS（CaYSLFWk.js）解：nctType 4 = 来自壁纸评论区，
+/// 其余带 userName / commentContent / postsTitle / createTime / reply。
+struct NotificationItem: Decodable, Identifiable {
+    var id: String?
+    var nctType: String?
+    var kind: String?
+    var userName: String?
+    var userImg: String?
+    var commentContent: String?
+    var postsTitle: String?
+    var createTime: String?
+    var reply: String?
+    var read: Bool?
+
+    var stableId: String {
+        id ?? "\(userName ?? "")-\(createTime ?? "")-\(commentContent ?? postsTitle ?? "")"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, nctType, kind, userName, userImg, commentContent
+        case postsTitle, createTime, reply, read
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = LenientDecode.string(container, forKey: .id)
+        nctType = LenientDecode.string(container, forKey: .nctType)
+        kind = LenientDecode.string(container, forKey: .kind)
+        userName = LenientDecode.string(container, forKey: .userName)
+        userImg = LenientDecode.string(container, forKey: .userImg)
+        commentContent = LenientDecode.string(container, forKey: .commentContent)
+        postsTitle = LenientDecode.string(container, forKey: .postsTitle)
+        createTime = LenientDecode.string(container, forKey: .createTime)
+        reply = LenientDecode.string(container, forKey: .reply)
+        read = LenientDecode.bool(container, forKey: .read)
+    }
+
+    var userImgURL: URL? {
+        guard let userImg, !userImg.isEmpty else { return nil }
+        if userImg.hasPrefix("http") { return URL(string: userImg) }
+        return URL(string: HaoAPI.cdnBase + userImg)
+    }
+}
+
+/// 通知列表响应：{list, hasMore}。
+struct NotificationListResult: Decodable {
+    var list: [NotificationItem] = []
+    var hasMore: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case list, hasMore
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        list = (try? container.decode([NotificationItem].self, forKey: .list)) ?? []
+        hasMore = LenientDecode.bool(container, forKey: .hasMore)
+    }
+}
+
+// MARK: 任务中心（G8）
+
+/// 任务（getTaskCenter 解密后按真实字段解析）：
+/// title / description / rewardAmount + rewardType / acceptanceStatus 是真实字段
+///（v2.0 之前按错键解析，显示“暂不可用”）。acceptanceStatus：0 未接取、1 已接取、2 可领取、3 已领取。
+struct TaskItem: Identifiable {
+    var taskId: Int
+    var title: String
+    var description: String
+    var periodLabel: String?
+    var autoClaim: Bool
+    var rewardAmount: Int
+    var rewardType: String?
+    var rewardValidDays: Int?
+    var periodType: String?
+    var targetCount: Int?
+    var dailyLimit: Int?
+    var completedInPeriod: Int?
+    var currentCount: Int?
+    var pendingClaimCount: Int?
+    var requirePreClaim: Bool
+    var acceptanceStatus: Int
+    var reachedDailyLimit: Bool
+    var logId: Int?
+
+    var id: Int { taskId }
+
+    init(dict: [String: Any]) {
+        taskId = RawJSON.int(dict, keys: ["taskId", "id"]) ?? 0
+        title = RawJSON.string(dict, keys: ["title", "taskName", "name"]) ?? "任务"
+        description = RawJSON.string(dict, keys: ["description", "desc", "taskDesc"]) ?? ""
+        periodLabel = RawJSON.string(dict, keys: ["periodLabel"])
+        autoClaim = RawJSON.bool(dict, keys: ["autoClaim"]) ?? false
+        rewardAmount = RawJSON.int(dict, keys: ["rewardAmount", "reward"]) ?? 0
+        rewardType = RawJSON.string(dict, keys: ["rewardType"])
+        rewardValidDays = RawJSON.int(dict, keys: ["rewardValidDays"])
+        periodType = RawJSON.string(dict, keys: ["periodType"])
+        targetCount = RawJSON.int(dict, keys: ["targetCount", "target"])
+        dailyLimit = RawJSON.int(dict, keys: ["dailyLimit"])
+        completedInPeriod = RawJSON.int(dict, keys: ["completedInPeriod"])
+        currentCount = RawJSON.int(dict, keys: ["currentCount", "progress"])
+        pendingClaimCount = RawJSON.int(dict, keys: ["pendingClaimCount"])
+        requirePreClaim = RawJSON.bool(dict, keys: ["requirePreClaim"]) ?? false
+        acceptanceStatus = RawJSON.int(dict, keys: ["acceptanceStatus", "status"]) ?? 0
+        reachedDailyLimit = RawJSON.bool(dict, keys: ["reachedDailyLimit"]) ?? false
+        logId = RawJSON.int(dict, keys: ["logId"])
+    }
+
+    /// 奖励文案：rewardType 是站方给的奖励类型名（如“下载次数”），rewardAmount 是数量。
+    var rewardText: String {
+        guard rewardAmount > 0 else { return "完成有奖" }
+        if let rewardType, !rewardType.isEmpty {
+            return "+\(rewardAmount) \(rewardType)"
+        }
+        return "+\(rewardAmount)"
+    }
+
+    /// 进度文案：currentCount/targetCount，有就显示。
+    var progressText: String? {
+        guard let current = currentCount, let target = targetCount, target > 0 else { return nil }
+        return "\(min(current, target))/\(target)"
+    }
+
+    /// 按钮状态：acceptanceStatus 0 未接取、1 进行中、2 可领取、3 已领取。
+    var actionState: TaskActionState {
+        if let pending = pendingClaimCount, pending > 0 { return .claimable }
+        switch acceptanceStatus {
+        case 0: return .accept
+        case 1: return .inProgress
+        case 2: return .claimable
+        case 3: return .claimed
+        default: return .accept
+        }
+    }
+}
+
+enum TaskActionState {
+    case accept
+    case inProgress
+    case claimable
+    case claimed
+}
+
+/// 待领取项（getPendingClaims 原始 JSON 解析）。
+struct TaskClaim: Identifiable {
+    var logId: Int
+    var title: String
+    var rewardAmount: Int
+    var rewardType: String?
+    var status: String?
+
+    var id: Int { logId }
+
+    init(dict: [String: Any]) {
+        logId = RawJSON.int(dict, keys: ["logId", "id"]) ?? 0
+        title = RawJSON.string(dict, keys: ["title", "taskName", "name"]) ?? "任务奖励"
+        rewardAmount = RawJSON.int(dict, keys: ["rewardAmount", "reward"]) ?? 0
+        rewardType = RawJSON.string(dict, keys: ["rewardType"])
+        status = RawJSON.string(dict, keys: ["status", "state"])
+    }
+
+    var rewardText: String {
+        guard rewardAmount > 0 else { return "奖励" }
+        if let rewardType, !rewardType.isEmpty { return "+\(rewardAmount) \(rewardType)" }
+        return "+\(rewardAmount)"
+    }
+}
+
+/// 领取记录项（getRewardHistory 原始 JSON 解析）。
+struct TaskHistoryItem: Identifiable {
+    var logId: Int
+    var title: String
+    var rewardAmount: Int
+    var rewardType: String?
+    var completedTime: String?
+    var status: String?
+
+    var id: Int { logId }
+
+    init(dict: [String: Any]) {
+        logId = RawJSON.int(dict, keys: ["logId", "id"]) ?? 0
+        title = RawJSON.string(dict, keys: ["title", "taskName", "name"]) ?? "任务奖励"
+        rewardAmount = RawJSON.int(dict, keys: ["rewardAmount", "reward"]) ?? 0
+        rewardType = RawJSON.string(dict, keys: ["rewardType"])
+        completedTime = RawJSON.string(dict, keys: ["completedTime", "createTime", "time"])
+        status = RawJSON.string(dict, keys: ["status", "state"])
+    }
+
+    var rewardText: String {
+        guard rewardAmount > 0 else { return "奖励" }
+        if let rewardType, !rewardType.isEmpty { return "+\(rewardAmount) \(rewardType)" }
+        return "+\(rewardAmount)"
+    }
+}
+
+// MARK: 举报 / Altcha / 板块订阅（G16/G19/G24）
+
+/// 举报类型（getReportType 解密后）：{tabName, typeId}。
+/// 已验证 7 个：违法违规 12、言语辱骂 13、色情低俗 2、血腥内容 3、恶意营销 4、侵犯权益 5、其他原因 6。
+struct ReportType: Decodable {
+    var tabName: String?
+    var typeId: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case tabName, name, typeId, id
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tabName = LenientDecode.string(container, forKey: .tabName)
+            ?? LenientDecode.string(container, forKey: .name)
+        typeId = LenientDecode.int(container, forKey: .typeId)
+            ?? LenientDecode.int(container, forKey: .id)
+    }
+}
+
+/// 举报类型列表包装（响应可能是 {list: [...]}）。
+struct ReportTypeList: Decodable {
+    var list: [ReportType]?
+
+    enum CodingKeys: String, CodingKey {
+        case list
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        list = try? container.decode([ReportType].self, forKey: .list)
+    }
+}
+
+/// Altcha 人机验证挑战（GET /pc/certify/challenge）：标准 Altcha 字段。
+struct AltchaChallenge: Decodable {
+    var algorithm: String
+    var challenge: String
+    var maxnumber: Int
+    var salt: String
+    var signature: String
+
+    enum CodingKeys: String, CodingKey {
+        case algorithm, challenge, maxnumber, salt, signature
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        algorithm = LenientDecode.string(container, forKey: .algorithm) ?? "SHA-256"
+        challenge = LenientDecode.string(container, forKey: .challenge) ?? ""
+        maxnumber = LenientDecode.int(container, forKey: .maxnumber) ?? 1_000_000
+        salt = LenientDecode.string(container, forKey: .salt) ?? ""
+        signature = LenientDecode.string(container, forKey: .signature) ?? ""
+    }
+}
+
+/// 板块关注态（forumBoard/viewer、follow/unfollow 返回）：{following, followers}。
+struct BoardViewerState: Decodable {
+    var following: Bool?
+    var followers: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case following, followers
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        following = LenientDecode.bool(container, forKey: .following)
+        followers = LenientDecode.int(container, forKey: .followers)
+    }
+}
+
+// MARK: 帖子详情里的作者其他帖子（G23）
+
+/// 作者其他帖子（repUserPostsDataDTO 一项，字段按帖子列表常见键解）。
+struct RepUserPost: Decodable {
+    var ptId: Int?
+    var codeId: String?
+    var postsTitle: String?
+    var createTime: String?
+    var commentCount: Int?
+    var postsLikeCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case ptId, codeId, ptCodeId, postsTitle, createTime, commentCount, postsLikeCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ptId = LenientDecode.int(container, forKey: .ptId)
+        codeId = LenientDecode.string(container, forKey: .codeId)
+            ?? LenientDecode.string(container, forKey: .ptCodeId)
+        postsTitle = LenientDecode.string(container, forKey: .postsTitle)
+        createTime = LenientDecode.string(container, forKey: .createTime)
+        commentCount = LenientDecode.int(container, forKey: .commentCount)
+        postsLikeCount = LenientDecode.int(container, forKey: .postsLikeCount)
     }
 }

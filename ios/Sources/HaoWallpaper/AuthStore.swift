@@ -17,12 +17,14 @@ final class AuthStore: ObservableObject {
     @Published private(set) var token: String?
     @Published private(set) var userName: String?
     @Published private(set) var userImg: String?
+    @Published private(set) var userBrief: String?
     @Published private(set) var userCode: String?
 
     private enum Keys {
         static let token = "hao.authToken"
         static let userName = "hao.userName"
         static let userImg = "hao.userImg"
+        static let userBrief = "hao.userBrief"
         static let userCode = "hao.userCode"
     }
 
@@ -33,6 +35,7 @@ final class AuthStore: ObservableObject {
         token = defaults.string(forKey: Keys.token)
         userName = defaults.string(forKey: Keys.userName)
         userImg = defaults.string(forKey: Keys.userImg)
+        userBrief = defaults.string(forKey: Keys.userBrief)
         userCode = defaults.string(forKey: Keys.userCode)
         HaoAPI.authToken = token
         HaoAPI.userCode = userCode
@@ -44,9 +47,18 @@ final class AuthStore: ObservableObject {
         self.token = token
         userName = user.userName
         userImg = user.userImg
+        userBrief = user.userBrief
         userCode = user.code
         HaoAPI.authToken = token
         HaoAPI.userCode = user.code
+        persist()
+    }
+
+    /// 改资料后同步本地保存的资料（昵称 / 简介 / 头像）。
+    func updateProfile(userName: String?, userBrief: String?, userImg: String?) {
+        self.userName = userName
+        self.userBrief = userBrief
+        self.userImg = userImg
         persist()
     }
 
@@ -61,6 +73,7 @@ final class AuthStore: ObservableObject {
         self.token = token
         userName = json["userName"] as? String
         userImg = json["userImg"] as? String
+        userBrief = json["userBrief"] as? String
         userCode = json["code"] as? String
         HaoAPI.authToken = token
         HaoAPI.userCode = userCode
@@ -73,6 +86,7 @@ final class AuthStore: ObservableObject {
         token = nil
         userName = nil
         userImg = nil
+        userBrief = nil
         userCode = nil
         HaoAPI.authToken = nil
         HaoAPI.userCode = nil
@@ -80,6 +94,7 @@ final class AuthStore: ObservableObject {
         defaults.removeObject(forKey: Keys.token)
         defaults.removeObject(forKey: Keys.userName)
         defaults.removeObject(forKey: Keys.userImg)
+        defaults.removeObject(forKey: Keys.userBrief)
         defaults.removeObject(forKey: Keys.userCode)
     }
 
@@ -88,6 +103,7 @@ final class AuthStore: ObservableObject {
         if let token { defaults.set(token, forKey: Keys.token) }
         if let userName { defaults.set(userName, forKey: Keys.userName) }
         if let userImg { defaults.set(userImg, forKey: Keys.userImg) }
+        if let userBrief { defaults.set(userBrief, forKey: Keys.userBrief) }
         if let userCode { defaults.set(userCode, forKey: Keys.userCode) }
     }
 }

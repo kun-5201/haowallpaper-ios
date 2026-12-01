@@ -1,0 +1,1 @@
+import{L as e,l as t,vt as n}from"./BFsd7DdY.js";import{h as r}from"#entry";var i=i=>{let a=r(i),o=n(!1);return e(()=>{o.value=!0}),t(()=>o.value&&a.value)};export{i as t};

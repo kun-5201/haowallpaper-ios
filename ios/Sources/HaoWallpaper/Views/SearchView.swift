@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// 搜索页：输入框调 selSearchList 拿联想词列表展示，点词调列表（lbName），
@@ -6,6 +7,9 @@ import SwiftUI
 /// 注意：实测 wallpaperList 传 search:"猫" 返回 0 条、lbName:"猫" 也返回 0 条，
 /// 所以搜索不假装精确：联想词可能搜不到结果，有结果就展示，没有就显示空态。
 /// 无结果和接口格式变化都是原生提示，不跳原站。
+///
+/// 以图搜图（G6）：选一张图上传到 pictureSearch 拿 key，再按站方搜索页
+/// 跳转逻辑用 imgSearch=key 检索，结果和关键词搜索一样分页展示。
 struct SearchView: View {
     let initialKeyword: String?
 
@@ -21,6 +25,12 @@ struct SearchView: View {
     @State private var errorMessage: String? = nil
     @State private var formatChanged = false
     @State private var suggestTask: Task<Void, Never>? = nil
+    /// 以图搜图：上传后拿到的 key（pictureSearch 返回），以及用户选的那张图。
+    @State private var activeImgSearch: String? = nil
+    @State private var pictureSearchImage: UIImage? = nil
+    @State private var pickerItem: PhotosPickerItem? = nil
+    @State private var isUploadingPicture = false
+    @State private var pictureError: String? = nil
     /// 搜索范围：1 宽屏、2 竖屏（跟原站一样按页搜）。
     /// 注意：wpType 传 "1,2,3,4,5,6" 这种组合值时站方会忽略搜索词、
     /// 直接返回全部（实测 total 24000），所以搜索只能传单个 wpType。
@@ -85,7 +95,33 @@ struct SearchView: View {
                 .onChange(of: searchScope) { _ in
                     if let activeTerm {
                         requestSearch(term: activeTerm, reset: true)
+                    } else if activeImgSearch != nil {
+                        requestPictureSearch(reset: true)
                     }
+                }
+
+                // 以图搜图入口。
+                HStack(spacing: 8) {
+                    PhotosPicker(selection: $pickerItem, matching: .images) {
+                        HStack {
+                            if isUploadingPicture { ProgressView() }
+                            Image(systemName: "photo.on.rectangle.angled")
+                            Text("以图搜图")
+                        }
+                        .font(.subheadline)
+                    }
+                    .disabled(isUploadingPicture)
+                    if let pictureError {
+                        Text(pictureError)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .onChange(of: pickerItem) { _ in
+                    Task { await uploadPicture() }
                 }
 
                 if formatChanged {
@@ -142,7 +178,29 @@ struct SearchView: View {
 
     private var resultsView: some View {
         VStack(spacing: 0) {
-            if let term = activeTerm {
+            if let image = pictureSearchImage, activeImgSearch != nil {
+                HStack(spacing: 10) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 48, height: 48)
+                        .clipped()
+                        .cornerRadius(8)
+                    Text("以图搜图")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("清除") {
+                        activeImgSearch = nil
+                        pictureSearchImage = nil
+                        hasSearched = false
+                        results = []
+                    }
+                    .font(.caption)
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            } else if let term = activeTerm {
                 HStack {
                     Text("正在搜「\(term)」")
                         .font(.caption)
@@ -169,6 +227,8 @@ struct SearchView: View {
                             if item == results.last {
                                 if let activeTerm {
                                     requestSearch(term: activeTerm, reset: false)
+                                } else if activeImgSearch != nil {
+                                    requestPictureSearch(reset: false)
                                 }
                             }
                         }
@@ -189,6 +249,8 @@ struct SearchView: View {
             .refreshable {
                 if let activeTerm {
                     await runSearch(term: activeTerm, reset: true)
+                } else if activeImgSearch != nil {
+                    await runPictureSearch(reset: true)
                 }
             }
             .navigationDestination(for: WallpaperItem.self) { item in
@@ -272,7 +334,10 @@ struct SearchView: View {
     }
 
     /// 搜索点按入口：取消上一次没跑完的搜索、立刻开始新的。
+    /// 关键词搜索开始时清掉以图搜图的 key（两者互斥）。
     private func requestSearch(term: String, reset: Bool) {
+        activeImgSearch = nil
+        pictureSearchImage = nil
         searchTask?.cancel()
         searchID += 1
         let id = searchID
@@ -288,6 +353,53 @@ struct SearchView: View {
         let id = searchID
         let task = Task {
             await searchPage(term: term, targetPage: reset ? 1 : page + 1, reset: reset, id: id)
+        }
+        searchTask = task
+        await task.value
+    }
+
+    /// 以图搜图：选图上传拿 key，再用 imgSearch=key 检索（跟关键词搜索同一套分页）。
+    private func uploadPicture() async {
+        guard let item = pickerItem,
+              let data = try? await item.loadTransferable(type: Data.self),
+              let uiImage = UIImage(data: data),
+              let jpeg = uiImage.jpegData(compressionQuality: 0.9)
+        else {
+            pickerItem = nil
+            return
+        }
+        pickerItem = nil
+        pictureSearchImage = uiImage
+        isUploadingPicture = true
+        pictureError = nil
+        defer { isUploadingPicture = false }
+        do {
+            let key = try await HaoAPI.pictureSearch(fileData: jpeg, filename: "search.jpg", mimeType: "image/jpeg")
+            activeImgSearch = key
+            activeTerm = nil
+            requestPictureSearch(reset: true)
+        } catch let error as APIError {
+            pictureError = error.errorDescription
+        } catch {
+            pictureError = error.localizedDescription
+        }
+    }
+
+    private func requestPictureSearch(reset: Bool) {
+        searchTask?.cancel()
+        searchID += 1
+        let id = searchID
+        searchTask = Task {
+            await searchPage(term: "", targetPage: reset ? 1 : page + 1, reset: reset, id: id)
+        }
+    }
+
+    private func runPictureSearch(reset: Bool) async {
+        searchTask?.cancel()
+        searchID += 1
+        let id = searchID
+        let task = Task {
+            await searchPage(term: "", targetPage: reset ? 1 : page + 1, reset: reset, id: id)
         }
         searchTask = task
         await task.value
@@ -314,7 +426,8 @@ struct SearchView: View {
                 page: targetPage,
                 sortType: 3,
                 wpType: String(searchScope),
-                lbName: term
+                lbName: term.isEmpty ? nil : term,
+                imgSearch: activeImgSearch
             )
             guard id == searchID, !Task.isCancelled else { return }
             if reset {
@@ -324,7 +437,7 @@ struct SearchView: View {
             }
             page = targetPage
             totalPages = result.pages ?? targetPage
-            activeTerm = term
+            if !term.isEmpty { activeTerm = term }
             hasSearched = true
         } catch is CancellationError {
             return

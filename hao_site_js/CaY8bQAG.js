@@ -1,0 +1,1 @@
+var e=4e3,t=e=>Number.isFinite(e)&&e>0?Math.min(Math.floor(e),8):0,n=e=>Number.isFinite(e)&&e>0?Math.max(0,Math.round(200-e)):200,r=(e,t)=>Number.isFinite(e)&&Number.isFinite(t)?Math.max(0,t-e):0,i=e=>typeof e==`string`&&e.startsWith(`pf-`);export{t as a,n as i,i as n,r,e as t};

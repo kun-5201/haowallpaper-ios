@@ -1,0 +1,1 @@
+function e(e,t){let n=e.target;n instanceof HTMLImageElement&&n.getAttribute(`src`)!==t&&(n.src=t)}export{e as t};

@@ -1,0 +1,1 @@
+import{B as e,p as t,u as n,x as r}from"./BFsd7DdY.js";var i={class:`beian`},a=Object.assign(r({__name:`beian`,setup(r){return(r,a)=>(e(),t(`div`,i,[...a[0]||=[n(`div`,{class:`expectationText`},`503`,-1),n(`div`,{class:`expectation`},`网站维护中`,-1)]]))}}),{__name:`Beian`});export{a as default};

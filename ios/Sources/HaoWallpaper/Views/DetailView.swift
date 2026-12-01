@@ -32,6 +32,18 @@ struct DetailView: View {
     @State private var isTogglingFollow = false
     @State private var serverStateLoading = false
 
+    // 详情真数据（G12/G13/G14）：getWallpaperDetails 一次返回的作者、相似推荐、标签、所属板块。
+    @State private var details: WallpaperDetailsResponse? = nil
+    @State private var boards: [ForumBoard] = []
+    @State private var detailsLoaded = false
+
+    // Altcha 人机验证（G16）与下载次数用完（G17）。
+    @State private var showAltcha = false
+    @State private var showTaskCenter = false
+    @State private var showExhaustedAlert = false
+    @State private var exhaustedMessage = ""
+    @State private var showVideoDownloadConfirm = false
+
     /// 登录页弹出后的目的：只有「下载原图」在登录成功后继续下载；
     /// 服务端收藏 / 关注登录成功后不自动执行，只留在详情页。
     private enum LoginPurpose {
@@ -57,11 +69,32 @@ struct DetailView: View {
         return String(base + favorDelta)
     }
 
-    /// 作者名：没有接口可查作者名，列表项只有 userId，显示「作者」+ 前 8 位；
-    /// userId 为空时不显示作者区。
+    /// 作者名：详情接口给的真实作者名；拿不到时用列表项的 userId 兜底。
     private var authorDisplayName: String? {
+        if let name = details?.wallpaperRestData?.userName, !name.isEmpty {
+            return name
+        }
         guard let userId = item.userId, !userId.isEmpty else { return nil }
         return "作者" + String(userId.prefix(8))
+    }
+
+    /// 作者 id：详情接口的 uid 优先（关注、进主页都用它），拿不到用列表项的 userId。
+    private var authorUid: String? {
+        if let uid = details?.wallpaperRestData?.uid, !uid.isEmpty {
+            return uid
+        }
+        return item.userId
+    }
+
+    /// 详情页要显示的标签：详情接口的 facets / labelList 优先，拿不到用列表项的。
+    private var displayLabels: [String] {
+        if let facets = details?.wallpaperRestData?.facets, !facets.isEmpty {
+            return facets
+        }
+        if let labels = details?.esWallpaperDetails?.labelList, !labels.isEmpty {
+            return labels
+        }
+        return item.labelList
     }
 
     var body: some View {
@@ -71,10 +104,10 @@ struct DetailView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     // 标签 chips：点任一标签弹出 SearchView 搜该标签。
-                    if !item.labelList.isEmpty {
+                    if !displayLabels.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(item.labelList, id: \.self) { label in
+                                ForEach(displayLabels, id: \.self) { label in
                                     Button {
                                         searchLabel = label
                                     } label: {
@@ -95,6 +128,48 @@ struct DetailView: View {
 
                     authorSection
 
+                    // 所属板块：点按进板块页。
+                    if !boards.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("所属板块")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(boards.enumerated()), id: \.offset) { _, board in
+                                        if let slug = board.slug, !slug.isEmpty {
+                                            NavigationLink(value: ForumBoardTarget(slug: slug)) {
+                                                Text(board.name ?? slug)
+                                                    .font(.caption)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 6)
+                                                    .background(Color.gray.opacity(0.15))
+                                                    .cornerRadius(14)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 打赏（G15）：作者开了打赏才显示；只做静态展示，
+                    // 文案按站方来，扫码用微信赞赏码（作者在打赏设置里传的图，
+                    // 详情接口不返回二维码，这里不编一个假的）。
+                    if details?.wallpaperRestData?.rewardEnabled == true {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("打赏作者")
+                                .font(.subheadline)
+                            Text("喜欢这张壁纸？打开微信扫一扫作者的赞赏码，支持一下作者。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    // 设备预览（G28）：手机 / 电脑两种比例看同一张图，纯展示。
+                    devicePreviewSection
+
                     // 保存预览图 + 下载原图
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
@@ -109,12 +184,17 @@ struct DetailView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(isSaving)
-                        Text("保存预览图（约 2K）。原图 4K 需在原站登录后下载。")
+                        Text("保存预览图（约 2K）。原图链接 5 分钟有效、仅能使用一次；视频原图为 mp4。")
                             .font(.caption)
                             .foregroundColor(.secondary)
 
                         Button {
-                            Task { await downloadOriginal() }
+                            if item.isVideo {
+                                // G28：视频原图下载前先弹窗说明格式与时效。
+                                showVideoDownloadConfirm = true
+                            } else {
+                                Task { await downloadOriginal() }
+                            }
                         } label: {
                             HStack {
                                 if isDownloadingOriginal { ProgressView() }
@@ -174,6 +254,25 @@ struct DetailView: View {
 
                     Divider()
 
+                    // 相似推荐（G12）：详情接口给的 28 条，横向滚动，点按进详情页。
+                    if let recommendations = details?.wallpaperRecommendList, !recommendations.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("相似推荐")
+                                .font(.headline)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(recommendations) { recommendation in
+                                        NavigationLink(value: recommendation) {
+                                            WallpaperCardView(item: recommendation, kind: .tall)
+                                                .frame(width: 120)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     CommentsView(wtId: item.wtId)
                 }
                 .padding(.horizontal)
@@ -186,7 +285,17 @@ struct DetailView: View {
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: WallpaperItem.self) { recommended in
+            DetailView(item: recommended)
+        }
+        .navigationDestination(for: ForumBoardTarget.self) { target in
+            BoardView(slug: target.slug)
+        }
+        .navigationDestination(for: UserProfileTarget.self) { target in
+            UserProfileView(uid: target.uid, name: target.name)
+        }
         .task {
+            await loadDetails()
             await loadServerState()
         }
         .onChange(of: authStore.isLoggedIn) { loggedIn in
@@ -214,6 +323,39 @@ struct DetailView: View {
                 }
                 loginPurpose = .none
             }
+        }
+        .sheet(isPresented: $showAltcha) {
+            AltchaView {
+                // 人机验证通过后重试下载。
+                Task { await downloadOriginal() }
+            }
+        }
+        .sheet(isPresented: $showTaskCenter) {
+            NavigationStack {
+                TaskCenterView()
+            }
+        }
+        .alert(
+            "下载次数用完了",
+            isPresented: $showExhaustedAlert
+        ) {
+            Button("去任务中心") {
+                showTaskCenter = true
+            }
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(exhaustedMessage)
+        }
+        .alert(
+            "下载视频原图",
+            isPresented: $showVideoDownloadConfirm
+        ) {
+            Button("下载") {
+                Task { await downloadOriginal() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("视频原图为 mp4 格式，链接 5 分钟有效、仅能使用一次，下载后保存到相册。")
         }
         .alert("提示",
                isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } }),
@@ -303,12 +445,30 @@ struct DetailView: View {
     private var authorSection: some View {
         if let authorName = authorDisplayName {
             HStack(spacing: 12) {
-                // 列表项里没有作者头像字段，只能用占位图。
-                Image(systemName: "person.circle.fill")
-                    .font(.system(size: 40))
-                    .foregroundColor(.secondary)
-                Text(authorName)
-                    .font(.subheadline)
+                AvatarImage(fileId: details?.wallpaperRestData?.userImg, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    // 作者名可点进他人主页。
+                    if let uid = authorUid, !uid.isEmpty {
+                        NavigationLink(value: UserProfileTarget(uid: uid, name: authorName)) {
+                            Text(authorName)
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(authorName)
+                            .font(.subheadline)
+                    }
+                    if let brief = details?.wallpaperRestData?.userBrief, !brief.isEmpty {
+                        Text(brief)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    } else if let fans = details?.wallpaperRestData?.fansCount {
+                        Text("粉丝 \(fans)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
                 Spacer()
                 // 关注态查不到（未登录 / userId 为空 / 接口无此人）时不显示按钮。
                 if let following = isFollowing {
@@ -324,7 +484,50 @@ struct DetailView: View {
         }
     }
 
+    // MARK: - 设备预览（G28）
+
+    /// 手机 / 电脑两种比例看同一张图，纯展示。
+    private var devicePreviewSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("设备预览")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            HStack(spacing: 12) {
+                VStack(spacing: 4) {
+                    RemoteImageView(url: item.previewURL ?? item.thumbURL)
+                        .frame(width: 72, height: 128)
+                        .cornerRadius(8)
+                    Text("手机")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                VStack(spacing: 4) {
+                    RemoteImageView(url: item.previewURL ?? item.thumbURL)
+                        .frame(width: 160, height: 90)
+                        .cornerRadius(8)
+                    Text("电脑")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+        }
+    }
+
     // MARK: - 服务端状态
+
+    /// 详情真数据：getWallpaperDetails + 所属板块；失败不报错，页面照常用列表项数据。
+    private func loadDetails() async {
+        guard !detailsLoaded else { return }
+        detailsLoaded = true
+        let kind = item.isWide ? 1 : 2
+        if let fetched = try? await HaoAPI.fetchWallpaperDetails(wtId: item.wtId, kind: kind) {
+            details = fetched
+        }
+        if let fetchedBoards = try? await HaoAPI.fetchWallpaperBoards(wtId: item.wtId) {
+            boards = fetchedBoards
+        }
+    }
 
     /// 登录时进页面加载：剩余下载次数、服务端收藏态、作者关注态。
     /// 匿名或任一接口失败时只不显示对应 UI，不报错、不编数据。
@@ -340,7 +543,7 @@ struct DetailView: View {
         if let states = try? await HaoAPI.fetchViewerWallpaperStates(ids: [item.wtId]) {
             serverFavorited = states[item.wtId] ?? false
         }
-        if let userId = item.userId, !userId.isEmpty,
+        if let userId = authorUid, !userId.isEmpty,
            let states = try? await HaoAPI.fetchViewerUserStates(ids: [userId]),
            let state = states[userId],
            let followed = state.followed,
@@ -381,7 +584,7 @@ struct DetailView: View {
     }
 
     private func toggleFollow() async {
-        guard let userId = item.userId, !userId.isEmpty else { return }
+        guard let userId = authorUid, !userId.isEmpty else { return }
         guard authStore.isLoggedIn else {
             loginPurpose = .none
             showLogin = true
@@ -470,12 +673,25 @@ struct DetailView: View {
                 // 登录过期只清本地登录态并提示重新登录。
                 authStore.logout()
                 alertText = "登录已过期，请在「我的」页重新登录"
+            } else if case .needsHumanCheck = error {
+                // G16：站方 3004，人机验证通过后重试下载。
+                showAltcha = true
+            } else if let message = error.errorDescription,
+                      isDownloadExhausted(message) {
+                // G17：下载次数用完，按站方原话弹窗，给去任务中心的入口。
+                exhaustedMessage = message + "\n做任务可以领下载次数。"
+                showExhaustedAlert = true
             } else {
                 alertText = error.errorDescription
             }
         } catch {
             alertText = "原图下载失败：\(error.localizedDescription)"
         }
+    }
+
+    /// 下载次数用完的站方文案：含「次数」「额度」「用完」「不足」「上限」「已达」等词。
+    private func isDownloadExhausted(_ message: String) -> Bool {
+        ["次数", "额度", "用完", "不足", "上限", "已达", "耗尽", "不够"].contains { message.contains($0) }
     }
 
     private func save() async {
