@@ -130,11 +130,11 @@ enum HaoAPI {
         for _ in 0..<3 {
             guard let dict = current as? [String: Any] else { return .pending }
             if let token = dict["token"] as? String, !token.isEmpty {
-                let userData = try? JSONDecoder().decode(LoginUserData.self, from: plainData)
-                if let userData {
-                    return .loggedIn(userData)
-                }
-                // 解码失败时手动拼一个（字段可能缺失）。
+                // 直接从找到 token 的这层 dict 手动拼：不要用 JSONDecoder
+                // 解最外层 plainData——LoginUserData 全字段 Optional，
+                // 解最外层永远成功；用户信息嵌在 data 里一层时解出来
+                // token 是 nil，登录就丢了（2026-12-02 用户实报
+                //「登录了不成功」就是这个 bug）。
                 return .loggedIn(LoginUserData(
                     code: dict["code"] as? String,
                     userName: dict["userName"] as? String,

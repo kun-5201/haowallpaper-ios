@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreImage
 
 /// 微信扫码登录（2026-12-01 查站方 JS 确认的流程，不用再跳去原站网页）：
 ///
@@ -9,8 +8,13 @@ import CoreImage
 /// `GET /link/app/appUser/stateLogin`（加密参数 {"state": uuid}），
 /// 拿到用户信息 {code, userName, userImg, userBrief, token} 就算登录成功。
 ///
-/// 二维码由 CoreImage 在本地生成、直接在 App 里显示，扫完不用跳转、
-/// 不用复制链接；登录成功后自动关掉本页，调用方继续干它刚才要干的事
+/// 二维码必须是微信服务器发的真二维码：App 请求 qrconnect 登录页 HTML，
+/// 从里面取 `/connect/qrcode/<ticket>`，再下载那张图片显示。
+/// 之前用 CoreImage 本地画 qrconnect 链接是错的——扫它只会在微信里打开
+/// 一个网页，网页里还有一个真的二维码，所以微信说无法识别，根本登不上
+///（2026-12-02 用户实报 + 实测证实）。
+///
+/// 登录成功后自动关掉本页，调用方继续干它刚才要干的事
 ///（比如详情页点下载原图：登录成功后直接接着下载原图）。
 struct WeChatLoginView: View {
     @EnvironmentObject private var authStore: AuthStore
@@ -24,8 +28,12 @@ struct WeChatLoginView: View {
     @State private var statusText = "正在加载二维码…"
     @State private var isExpired = false
     @State private var didSucceed = false
-
-    private static let qrContext = CIContext()
+    /// 微信服务器发的真二维码图片（不是本地画的链接码）。
+    @State private var qrImage: UIImage?
+    @State private var qrLoadFailed = false
+    /// 轮询代数：refresh() 换 state 时 +1，旧的 poll 循环看到代数变了就退出，
+    /// 不让两个循环同时跑。
+    @State private var pollGeneration = 0
 
     private var qrURL: URL {
         // 站方 WxLogin 的参数（CKwXNI4h.js 的 J() 里写死的）：
@@ -45,21 +53,52 @@ struct WeChatLoginView: View {
         return components.url!
     }
 
-    /// 本地生成二维码：CIQRCodeGenerator，纠错等级 M，
-    /// 按目标尺寸放大后转 UIImage。
-    private var qrImage: UIImage? {
-        guard let data = qrURL.absoluteString.data(using: .utf8),
-              let filter = CIFilter(name: "CIQRCodeGenerator")
-        else { return nil }
-        filter.setValue(data, forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
-        let scale = 260 / output.extent.width
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cgImage = Self.qrContext.createCGImage(scaled, from: scaled.extent) else {
-            return nil
+    /// 取微信真二维码：请求 qrconnect 登录页 HTML，正则提
+    /// `/connect/qrcode/<ticket>`，再下载该图片。
+    /// 该页偶尔会中途断连接（IncompleteRead），HTML 前 16KB 就有 img 标签，
+    /// 取页失败最多重试 3 次。取不到返回 nil，界面显示重试按钮。
+    private func fetchWeChatQRCode(generation: Int) async -> UIImage? {
+        let ticketRegex = try? NSRegularExpression(pattern: "/connect/qrcode/([A-Za-z0-9_-]+)")
+        for _ in 0..<3 {
+            guard generation == pollGeneration, !didSucceed else { return nil }
+            do {
+                let (htmlData, _) = try await URLSession.shared.data(from: qrURL)
+                guard let html = String(data: htmlData, encoding: .utf8),
+                      let regex = ticketRegex,
+                      let match = regex.firstMatch(
+                        in: html,
+                        range: NSRange(html.startIndex..., in: html)
+                      ),
+                      let ticketRange = Range(match.range(at: 1), in: html)
+                else { continue }
+                let ticket = String(html[ticketRange])
+                guard let imageURL = URL(string: "https://open.weixin.qq.com/connect/qrcode/\(ticket)") else {
+                    return nil
+                }
+                let (imageData, _) = try await URLSession.shared.data(from: imageURL)
+                guard generation == pollGeneration, !didSucceed else { return nil }
+                return UIImage(data: imageData)
+            } catch {
+                // 取页失败（常见是 IncompleteRead）：重试。
+                continue
+            }
         }
-        return UIImage(cgImage: cgImage)
+        return nil
+    }
+
+    private func loadQRCode(generation: Int) async {
+        qrImage = nil
+        qrLoadFailed = false
+        statusText = "正在加载二维码…"
+        if let image = await fetchWeChatQRCode(generation: generation) {
+            guard generation == pollGeneration, !didSucceed else { return }
+            qrImage = image
+            statusText = "用微信扫一扫登录"
+        } else {
+            guard generation == pollGeneration, !didSucceed else { return }
+            qrLoadFailed = true
+            statusText = "二维码加载失败"
+        }
     }
 
     var body: some View {
@@ -89,17 +128,24 @@ struct WeChatLoginView: View {
                             .resizable()
                             .frame(width: 260, height: 260)
                             .cornerRadius(12)
-                    } else {
+                    } else if qrLoadFailed {
                         VStack(spacing: 12) {
                             Image(systemName: "qrcode.viewfinder")
                                 .font(.largeTitle)
                                 .foregroundColor(.secondary)
-                            Text("二维码生成失败，请点刷新重试")
+                            Text("二维码加载失败，请点刷新重试")
                                 .foregroundColor(.secondary)
                             Button("刷新") {
                                 refresh()
                             }
                             .buttonStyle(.borderedProminent)
+                        }
+                        .frame(width: 260, height: 320)
+                    } else {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("正在加载二维码…")
+                                .foregroundColor(.secondary)
                         }
                         .frame(width: 260, height: 320)
                     }
@@ -147,16 +193,18 @@ struct WeChatLoginView: View {
                 }
             }
             .task {
-                await poll()
+                let generation = pollGeneration
+                Task { await loadQRCode(generation: generation) }
+                await poll(generation: generation)
             }
         }
     }
 
     /// 轮询 stateLogin：每 2 秒问一次（站方自己的间隔也是 2 秒），
     /// 最多约 115 秒（二维码约 2 分钟过期）。
-    private func poll() async {
+    private func poll(generation: Int) async {
         let deadline = Date().addingTimeInterval(115)
-        while !Task.isCancelled, !didSucceed, Date() < deadline {
+        while !Task.isCancelled, !didSucceed, generation == pollGeneration, Date() < deadline {
             do {
                 switch try await HaoAPI.pollLoginState(state: state) {
                 case .loggedIn(let user):
@@ -178,7 +226,7 @@ struct WeChatLoginView: View {
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
-        if !didSucceed {
+        if !didSucceed, generation == pollGeneration {
             isExpired = true
             statusText = "二维码已过期"
         }
@@ -195,8 +243,15 @@ struct WeChatLoginView: View {
     private func refresh() {
         state = UUID().uuidString
             .replacingOccurrences(of: "-", with: "").lowercased()
+        // 代数 +1：旧的 poll 循环与旧的取码任务看到代数变了就退出，
+        // 只留新 state 对应的新 ticket 与新循环在跑。
+        pollGeneration += 1
         isExpired = false
+        qrLoadFailed = false
+        qrImage = nil
         statusText = "正在加载二维码…"
-        Task { await poll() }
+        let generation = pollGeneration
+        Task { await loadQRCode(generation: generation) }
+        Task { await poll(generation: generation) }
     }
 }

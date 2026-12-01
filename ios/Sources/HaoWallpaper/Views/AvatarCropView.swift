@@ -67,12 +67,22 @@ struct AvatarCropView: View {
         min(max(value, minScale), maxScale)
     }
 
-    /// 位移不能把图片拖出裁剪框：最大位移 = (放大后的边长 - 裁剪框边长) / 2。
+    /// 位移不能把图片拖出裁剪框：按显示尺寸分轴算上限。
+    /// 之前用 (cropSize * scale - cropSize) / 2 做两个轴的上限，
+    /// 默认倍率 1 时上限是 0，拖动完全没反应——哪怕图片是非正方形、
+    /// 框外有可拖的余量（2026-12-02 用户实报「头像也无法裁剪」）。
     private func clampedOffset(_ value: CGSize, scale: CGFloat) -> CGSize {
-        let maxOffset = (cropSize * scale - cropSize) / 2
+        guard let source = sourceImage else { return .zero }
+        // 基础铺满倍率：图片按 scaledToFill 铺进裁剪框时，
+        // 每 1pt 原图对应 s0 pt 显示尺寸。
+        let total = (cropSize / min(source.size.width, source.size.height)) * scale
+        let dispWidth = source.size.width * total
+        let dispHeight = source.size.height * total
+        let maxOffsetX = max(0, (dispWidth - cropSize) / 2)
+        let maxOffsetY = max(0, (dispHeight - cropSize) / 2)
         return CGSize(
-            width: min(max(value.width, -maxOffset), maxOffset),
-            height: min(max(value.height, -maxOffset), maxOffset)
+            width: min(max(value.width, -maxOffsetX), maxOffsetX),
+            height: min(max(value.height, -maxOffsetY), maxOffsetY)
         )
     }
 
@@ -115,8 +125,9 @@ struct AvatarCropView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
+        // 不用 ScrollView：竖向拖动会被 ScrollView 抢走；内容约 600pt，
+        // 正常手机不用滚动。
+        VStack(spacing: 20) {
                 if isLoading {
                     ProgressView("正在取图…")
                         .frame(width: cropSize, height: cropSize)
@@ -178,7 +189,6 @@ struct AvatarCropView: View {
             }
             .padding()
             .frame(maxWidth: .infinity)
-        }
         .navigationTitle("裁剪头像")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -217,10 +227,11 @@ struct AvatarCropView: View {
                 state = value.translation
             }
             .onEnded { value in
+                // 钳制用当前显示倍率（displayedScale），不要用已提交的 scale。
                 offset = clampedOffset(
                     CGSize(width: offset.width + value.translation.width,
                            height: offset.height + value.translation.height),
-                    scale: scale
+                    scale: displayedScale
                 )
             }
     }

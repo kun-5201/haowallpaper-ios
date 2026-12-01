@@ -3,6 +3,37 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.1（2026-12-02，修扫码登录与头像裁剪）
+
+- **登录二维码：不再本地画码，显示微信服务器发的真二维码（根因已实测证实）**：
+  之前用 CoreImage 把 qrconnect 链接画成二维码，扫它只会在微信里打开一个网页，
+  网页里还有一个真的二维码——所以微信说无法识别，根本登不上（用户 2026-12-02 实报
+  「扫码登录无法识别」）。现在 App 请求 qrconnect 登录页 HTML（已实测返回 200，
+  含 `<img class="js_qrcode_img web_qrcode_img" src="/connect/qrcode/<ticket>">`），
+  正则提 ticket，再下载 `GET /connect/qrcode/<ticket>` 的图片显示（实测返回 200 的
+  470×470 JPEG，约 46KB）。该页偶尔中途断连接（IncompleteRead），取页失败最多重试 3 次；
+  取不到显示重试按钮。CoreImage 本地画码的代码已删。「发到其他设备扫码」ShareLink 与
+  「复制链接」保留不动（链接本身没错，在别的设备上打开会显示同一 state 的真二维码）。
+  刷新按钮重新取新 state 对应的新 ticket，不复用旧 ticket。
+- **轮询拿 token 的 bug（代码级已确认）**：`pollLoginState` 找到 token 后用 JSONDecoder
+  解最外层解密 JSON，而 LoginUserData 全字段 Optional，解最外层永远成功；用户信息嵌在
+  `data` 里一层时解出来 token 是 nil，`authStore.apply` 因 token 为空直接返回不保存，
+  但 `succeed()` 照样关页面显示登录成功——用户看到成功了其实没登录上（用户 2026-12-02
+  实报「登录了不成功」）。现在找到 token 的那一层 dict 直接手动拼 LoginUserData，
+  JSONDecoder 路径已删。其余轮询逻辑不动（305 当 pending 继续问、429 等 4 秒、115 秒过期）。
+- **轮询泄漏**：`refresh()` 换 state 后旧 poll 循环还在跑；现在加 generation 计数，
+  旧循环与旧取码任务检测到代数变了就退出，不让两个循环同时跑。
+- **头像裁剪拖不动（代码级已确认）**：`clampedOffset` 用
+  `(cropSize * scale - cropSize) / 2` 做两个轴的位移上限，默认倍率 1 时上限是 0，
+  拖动完全没反应，哪怕图片是非正方形、框外有可拖的余量（用户 2026-12-02 实报
+  「头像也无法裁剪」）。现在按显示尺寸分轴算上限：total = (cropSize / min(图宽, 图高))
+  * displayedScale；dispWidth = 图宽 * total，dispHeight = 图高 * total；
+  maxOffsetX = max(0, (dispWidth - cropSize) / 2)，maxOffsetY 同理；drag 的 onEnded 里
+  钳制用 displayedScale。另：裁剪页去掉外层 ScrollView（竖向拖动会被 ScrollView 抢走；
+  内容约 600pt，正常手机不用滚动）。
+- 登录仍需用户真机验证（扫码后 App 是否读到 token 并保持登录态）。
+- 关于只写版本号 2.1.1，不写构建日期、构建号、Commit。
+
 ## v2.1.0（2026-12-01，网站功能一比一复刻 + 修 400）
 
 - **修 400（根因已实测证实）**：Base64 密文里的 `+` 若原样出现在 `data` 参数里，
