@@ -3,6 +3,35 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.5（2026-12-02，修「还是无法登录」）
+
+- **决定性证据（实测，不是猜测）**：用户微信收到两次「登录操作通知」（04:21、
+  04:22），微信账号 "kun" 在 haowallpaper.com 上完成了网站登录授权；用户发
+  来的 App 截图里的二维码解出来是 `confirm?uuid=031Rrie44NKPkl2h`，拿这个票
+  去问长轮询返回 `window.wx_errcode=405;window.wx_code='051CLP...';`——405 已
+  确认，授权码还在、没被用掉。证明 App 的长轮询根本没处理这个 405（处理过
+  会 GET 站方回调把码用掉），App 的 stateLogin 轮询也没检出登录（用户点了
+  「我已完成登录」也还是“还没检测到登录”）。毛病在 App 侧的“检出”环节，
+  不在微信授权。
+- **改了什么（只动登录相关）**：① stateLogin 不带 token 头：站方自己的
+  stateLogin / wxLogin 调用都写 `authMode: 'none'`（BgXiOkwf.js 的 Rt/zt），
+  即不带 token；App 之前带 `token: ack_...` 请求头，站方就不返回登录数据。
+  APIClient 的 makeRequest 加 `includeToken` 参数（默认 true，别的不动），
+  pollLoginState 走不带 token 的请求。② 「重新获取」不再换 state：整个登录
+  页会话里 state 保持同一个；之前换 state 会让用户相册里已保存的旧码失效
+  ——旧码的授权挂到旧 state 上，App 却在轮询新 state，永远对不上。
+  ③ 长轮询多票并行：本会话里用过的每张票都各跑一个长轮询（TaskGroup，新票
+  取到就起一个，旧票的也继续跑，直到它返回 402 过期或 405 确认才停）；任何
+  一张票返回 405，就拿它的 wx_code 立即 GET 站方回调，即使用户扫的是相册
+  里旧码，App 也能自己把登录做完。保留：保存二维码按钮、四步指引、手动
+  「我已完成登录」补查按钮、票过期自动换码、长轮询出错重试、stateLogin
+  轮询 2 秒 / 429 等 4 秒 / 回前台立即再问。pollLoginState 的成功解析与站方
+  `Mt()` 再核对过一致（最多拆 3 层 data、取带非空 token 的那层）。
+- **不改的**：不用 WKWebView、SFSafariViewController、ASWebAuthenticationSession，
+  不做 UA 伪装，不引入 WebKit，不本地画码；qrURL 参数不变。登录仍需用户真
+  机验证。
+- 关于只写版本号 2.1.5，不写构建日期、构建号、Commit。
+
 ## v2.1.4（2026-12-02，登录改回 App 内二维码 + 保存二维码）
 
 - **方向变了**：v2.1.3 的 Safari 路是死胡同（用户实报「扫码登录不显示」「只停

@@ -97,13 +97,17 @@ enum HaoAPI {
     /// 还没登录时服务端返回 data 为空；登录后 data 解出来就是用户信息
     /// {code, userName, userImg, userBrief, token}（站方 `Mt()` 最多拆 3 层 data）。
     /// 429（站方限流）会抛出来，调用方等久一点再问；其他失败都当作还没登录。
+    /// 注意：这路请求不带 token 头——站方自己的 stateLogin / wxLogin 调用
+    /// 都写 `authMode: 'none'`（BgXiOkwf.js 的 Rt/zt），即不带 token；
+    /// App 之前带 `token: ack_...` 请求头，站方就不返回登录数据（2026-12-02
+    /// 用户实报：微信已授权、授权码也没被用掉，App 却检不出登录，就是这个原因）。
     static func pollLoginState(state: String) async throws -> LoginPollResult {
         let url = try encryptedURL(path: "/app/appUser/stateLogin", plainJSON: ["state": state])
         await APIThrottle.shared.waitForTurn()
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
+            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url, includeToken: false))
         } catch {
             throw APIError.network(error)
         }
@@ -156,13 +160,17 @@ enum HaoAPI {
         return "ack_\(millis)\(random)"
     }
 
-    private static func makeRequest(url: URL, method: String = "GET") -> URLRequest {
+    private static func makeRequest(url: URL, method: String = "GET", includeToken: Bool = true) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
-        request.setValue(authToken ?? anonymousToken(), forHTTPHeaderField: "token")
+        // includeToken=false 的路（如 stateLogin）不带 token 头：站方那边的
+        // 对应调用就是 authMode 'none'，不带 token。
+        if includeToken {
+            request.setValue(authToken ?? anonymousToken(), forHTTPHeaderField: "token")
+        }
         return request
     }
 

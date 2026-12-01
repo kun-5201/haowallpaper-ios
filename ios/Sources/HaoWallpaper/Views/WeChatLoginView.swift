@@ -1,25 +1,29 @@
 import SwiftUI
 
-/// 微信扫码登录（v2.1.4，2026-12-02 定：回到 App 内二维码 + App 自己跑长轮询）：
+/// 微信扫码登录（v2.1.5，2026-12-02 定：修「还是无法登录」）:
 ///
-/// v2.1.3 的 Safari 路是死胡同（用户实报「扫码登录不显示」「只停留在二维码
-/// 扫码页面」，实测确认）：站方 JS 自己写着「移动端可能扫码不便，建议电脑端
-/// 使用」；微信那个二维码页的长轮询出错（error 回调）或票过期（402）后就
-/// 停了、不再轮询，页面永远停在二维码上；oauth2/authorize 那条路对站方
-/// 这个网站应用 appid 也不通（返回的只是「请在微信客户端打开链接」的空壳页）。
-/// 单台手机上 Safari 二维码走不通，不要再修它了。
+/// 决定性证据（实测，不是猜测）：用户微信收到两次「登录操作通知」（04:21、
+/// 04:22），微信账号 "kun" 在 haowallpaper.com 上完成了网站登录授权；用户
+/// 发来的 App 截图里的二维码解出来是 confirm?uuid=031Rrie44NKPkl2h，拿
+/// 这个票去问长轮询返回 `window.wx_errcode=405;window.wx_code='051CLP...';`
+/// ——405 已确认，授权码还在、没被用掉。证明 App 的长轮询根本没处理这个
+/// 405（处理过会 GET 站方回调把码用掉），App 的 stateLogin 轮询也没检出
+/// 登录（用户点了「我已完成登录」也还是“还没检测到登录”）。毛病在 App 侧
+/// 的“检出”环节，不在微信授权。v2.1.5 修三处：
+/// 1. stateLogin 不带 token 头：站方自己的 stateLogin / wxLogin 调用都写
+///    `authMode: 'none'`（BgXiOkwf.js 的 Rt/zt），即不带 token；App 之前
+///    带 `token: ack_...` 请求头，站方就不返回登录数据。
+/// 2. 「重新获取」不再换 state：整个登录页会话里 state 保持同一个。之前
+///    换 state 的做法会让用户相册里已保存的旧码失效——旧码的授权挂到旧
+///    state 上，App 却在轮询新 state，永远对不上。
+/// 3. 长轮询多票并行：本会话里用过的每张票都各跑一个长轮询（新票取到就起
+///    一个，旧票的也继续跑，直到它返回 402 过期或 405 确认才停）。任何一
+///    张票返回 405，就拿它的 wx_code 立即 GET 站方回调，即使用户扫的是
+///    相册里旧码，App 也能自己把登录做完。
 ///
-/// 所以回到 v2.1.1 + v2.1.2 那套 App 内流程，再补两处：
-/// 1. 二维码必须是微信服务器发的真二维码：App 请求 qrconnect 登录页 HTML，
-///    从里面取 `/connect/qrcode/<ticket>`，再下载那张图片显示。不要本地
-///    CIQRCodeGenerator 画码（v2.1.0 的教训：扫出来只是打开一个网页）。
-/// 2. App 自己跑长轮询（照搬 qrconnect 页 JS 的逻辑）：拿到 wx_code 后立即
-///    GET 站方回调，站方收到才把登录结果挂到 state 上，App 的 stateLogin
-///    轮询才能拿到。关键：长轮询网络出错/超时也要重试继续跑，不要停
-///    （微信自己的页面就是出错就停，才卡住的）；票过期（402）自动重新取票
-///    换二维码，state 不变，继续跑。
-/// 3. 加「保存二维码」按钮：把码存到相册，用户在微信扫一扫里从相册选码扫，
-///    不用第二台设备。
+/// 其余沿用 v2.1.4：二维码必须是微信服务器发的真二维码（不要本地画码）；
+/// App 自己跑长轮询（出错/超时重试不停，票过期自动换码）；「保存二维码」
+/// 按钮 + 四步相册扫码指引；手动「我已完成登录」补查按钮。
 ///
 /// 登录成功后自动关掉本页，调用方继续干它刚才要干的事
 ///（比如详情页点下载原图：登录成功后直接接着下载原图）。
@@ -31,6 +35,12 @@ struct WeChatLoginView: View {
     /// 登录成功后调用（此时 AuthStore 已经存好 token）。
     var onSuccess: () -> Void = {}
 
+    /// 本会话唯一的 state：登录页一打开就生成，整个会话里永不换。
+    /// 必须是 @State（不能是 let，否则父视图重建时会重新生成一个新值）。
+    /// 「重新获取」只换二维码、不换 state——之前换 state 的做法会让用户
+    /// 相册里已保存的旧码失效：旧码的授权挂到旧 state 上，App 却在轮询
+    /// 新 state，永远对不上（2026-12-02 用户实报的「还是无法登录」就是
+    /// 这样丢的：微信已授权、码也没被用掉，App 却检不出登录）。
     @State private var state: String = UUID().uuidString
         .replacingOccurrences(of: "-", with: "").lowercased()
     @State private var statusText = "正在加载二维码…"
@@ -38,8 +48,8 @@ struct WeChatLoginView: View {
     /// 微信服务器发的真二维码图片（不是本地画的链接码）。
     @State private var qrImage: UIImage?
     @State private var qrLoadFailed = false
-    /// 轮询代数：refresh() 换 state 时 +1，旧的 poll 循环、旧的取码任务与
-    /// 旧的长轮询看到代数变了就退出，只留新 state 对应的新循环在跑。
+    /// 轮询代数：refresh() 时 +1，旧的 poll 循环、旧的取码任务与旧的
+    /// 长轮询看到代数变了就退出，只留新代数的循环在跑。state 不随代数换。
     @State private var pollGeneration = 0
 
     private var qrURL: URL {
@@ -112,10 +122,11 @@ struct WeChatLoginView: View {
         }
     }
 
-    /// 长轮询一轮的结果：票过期要换码重跑，其余情况本轮结束。
+    /// 一张票的长轮询结果：票过期要换码重跑，其余情况本轮结束。
+    /// expired 带上票号，会话层靠它判断过期的是不是当前显示的那张码。
     private enum LongPollResult {
         /// 402 票过期：重新取票换二维码，state 不变，继续跑。
-        case expired
+        case expired(ticket: String)
         /// 405 已确认（code 已送站方）或循环已无须继续。
         case done
     }
@@ -184,7 +195,7 @@ struct WeChatLoginView: View {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             case 402:
                 // 二维码过期：调用方重新取票换二维码，state 不变。
-                return .expired
+                return .expired(ticket: ticket)
             case 500:
                 // 服务端错误：200 毫秒后重试（last 保持原值）。
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -218,27 +229,55 @@ struct WeChatLoginView: View {
         return .done
     }
 
-    /// 取码 + 长轮询会话：二维码取到后拿 ticket 跑长轮询；票过期（402）
-    /// 自动重新取票换二维码，state 不变，继续跑。取码失败也等 2 秒再试，
-    /// 不停。与 stateLogin 轮询同时跑，先成功者赢。
+    /// 取码 + 长轮询会话（多票并行）：每取到一张票就起一个长轮询，旧票
+    /// 的也继续跑，直到它自己返回 402 过期或 405 确认才停。任何一张票
+    /// 返回 405，就拿它的 wx_code 立即 GET 站方回调——即使用户扫的是
+    /// 相册里保存的旧码，App 也能自己把登录做完，不用只指望微信那边
+    /// 的跳转。只有当前显示的那张码过期时才取新票换显示；旧票过期不
+    /// 用管（它自己的轮询已经结束）。取码失败等 2 秒再试，不停。
+    /// 与 stateLogin 轮询同时跑，先成功者赢。
     private func longPollSession(generation: Int) async {
-        var ticket = await loadQRCode(generation: generation)
-        while generation == pollGeneration, !didSucceed {
-            guard let current = ticket else {
-                // 取码失败：等 2 秒再试，不停。
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                ticket = await loadQRCode(generation: generation)
-                continue
+        await withTaskGroup(of: LongPollResult.self) { group in
+            // 当前屏幕上显示的那张码的票号。
+            var displayedTicket: String? = nil
+            if let ticket = await loadQRCode(generation: generation) {
+                displayedTicket = ticket
+                group.addTask { await self.longPoll(generation: generation, ticket: ticket) }
             }
-            switch await longPoll(generation: generation, ticket: current) {
-            case .expired:
-                ticket = await loadQRCode(generation: generation)
-                if ticket != nil, generation == pollGeneration, !didSucceed {
-                    statusText = "二维码已过期，已换一张新的"
+            while generation == pollGeneration, !didSucceed {
+                guard let result = await group.next() else {
+                    // 组里没有在跑的长轮询（比如首次取码失败）：等 2 秒
+                    // 再取一张，不停。
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if let ticket = await loadQRCode(generation: generation) {
+                        displayedTicket = ticket
+                        group.addTask { await self.longPoll(generation: generation, ticket: ticket) }
+                    }
+                    continue
                 }
-            case .done:
-                return
+                switch result {
+                case .expired(let ticket):
+                    // 只有显示中的那张码过期才换显示；旧票过期不用管。
+                    guard ticket == displayedTicket else { break }
+                    var newTicket: String? = nil
+                    for _ in 0..<3 {
+                        guard generation == pollGeneration, !didSucceed else { break }
+                        newTicket = await loadQRCode(generation: generation)
+                        if newTicket != nil { break }
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
+                    if let newTicket {
+                        displayedTicket = newTicket
+                        group.addTask { await self.longPoll(generation: generation, ticket: newTicket) }
+                        if generation == pollGeneration, !didSucceed {
+                            statusText = "二维码已过期，已换一张新的"
+                        }
+                    }
+                case .done:
+                    return
+                }
             }
+            group.cancelAll()
         }
     }
 
@@ -322,7 +361,7 @@ struct WeChatLoginView: View {
                         // pollOnce 成功时内部已经走完 succeed 流程；
                         // 没问到才提示用户确认微信里是否真的点了确认授权。
                         if await !pollOnce(generation: generation) {
-                            statusText = "还没检测到登录：请确认已在微信里点过确认授权，或点「重新获取」换一个新的再试"
+                            statusText = "还没检测到登录：请确认已在微信里点过确认授权，或点「重新获取」换一张新的二维码再试"
                         }
                     }
                 }
@@ -397,12 +436,12 @@ struct WeChatLoginView: View {
         dismiss()
     }
 
-    /// 换新 state + 重新取票换二维码 + 重启两个轮询。
+    /// 只重新取票换二维码 + 重启两个轮询，state 不换。
+    /// state 是本会话唯一的，换了它，用户相册里已保存的旧码就失效了
+    ///（旧码的授权挂到旧 state 上，App 却在轮询新 state，永远对不上）。
     private func refresh() {
-        state = UUID().uuidString
-            .replacingOccurrences(of: "-", with: "").lowercased()
         // 代数 +1：旧的 poll 循环、旧的取码任务与旧的长轮询看到代数变了
-        // 就退出，只留新 state 对应的新 ticket 与新循环在跑。
+        // 就退出，只留新代数的新 ticket 与新循环在跑。state 不变。
         pollGeneration += 1
         qrImage = nil
         qrLoadFailed = false
