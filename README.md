@@ -3,6 +3,33 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.7（2026-12-02，修 v2.1.6 仍报「还是无法识别登录」）
+
+- **决定性证据（实测）**：用户最新截图（05:57）的二维码解出来是票
+  `061mvICk0lRe0w3k`，拿它问长轮询返回 405 + 授权码（码还在）；再拿这个
+  码去 GET 站方回调，站方回 HTTP 305「微信授权请求已处理」——码已经被用
+  掉了（最可能是 App 的长轮询或微信那边的跳转送的），但 App 还是显示“还
+  没检测到登录”。所以链路断在“登录已存到站方、App 的 stateLogin 轮询却检
+  不出”这一环，或码送去时用的 state 不对。v2.1.6 的双格式解析没修好，说明
+  问题不在返回格式。
+- **改了什么（只动登录相关）**：① wxLogin 回调的 GET 改走 makeRequest
+  （Accept + Referer 与 stateLogin 一致，**不带 token**，与站方
+  `authMode: 'none'` 一致），不再裸 `URLSession.shared.data(from:)`，确保
+  站方正常受理这个 GET、把登录挂到 state 上；回调返回仍用 `unwrapUser`
+  解析，有 token 就立即登录。② 登录页最底部加一行诊断小字（灰色小字，
+  不显眼）：`state 前 8 位 · 票前 8 位 · 长轮询最后一次 errcode ·
+  stateLogin 最后一次结果`（如 `305` / `200 无 token` / `200 有 token` /
+  `网络错`）。**只显示前 8 位和状态，不显示完整 state、票号、code、token。**
+  用途：用户截图后能直接看到 App 眼里的 state、票号和轮询结果，定位到底
+  哪一环断了。
+- **保留**：stateLogin 不带 token 头；「重新获取」不换 state；长轮询多票
+  并行；双格式解析；保存二维码、四步指引、手动补查按钮、票过期自动换码、
+  长轮询出错重试、轮询 2 秒 / 429 等 4 秒 / 回前台立即再问。
+- **不改的**：不用 WKWebView、SFSafariViewController、ASWebAuthenticationSession，
+  不做 UA 伪装，不引入 WebKit，不本地画码；qrURL 参数不变。登录仍需用户真
+  机验证。
+- 关于只写版本号 2.1.7，不写构建日期、构建号、Commit。
+
 ## v2.1.6（2026-12-02，修 v2.1.5 仍报「还是无法登录」）
 
 - **唯一没排除的可能**：登录成功时 stateLogin 的 `data` 可能根本不是密文
