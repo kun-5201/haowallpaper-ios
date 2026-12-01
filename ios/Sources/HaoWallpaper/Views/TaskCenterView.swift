@@ -193,7 +193,7 @@ struct TaskCenterView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 40)
             } else {
-                ForEach(claims) { claim in
+                ForEach(claims, id: \.logId) { claim in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(claim.title)

@@ -771,7 +771,7 @@ struct PostBoardRef: Decodable {
 }
 
 /// 帖子图片：{id, type, fileId, desc, facets}。facets 形状未完全实测，只按 [String] 解。
-struct PostImage: Decodable {
+struct PostImage: Decodable, Hashable {
     var id: String?
     var type: Int?
     var fileId: String?
