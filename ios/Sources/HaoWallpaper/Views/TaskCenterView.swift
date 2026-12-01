@@ -193,20 +193,20 @@ struct TaskCenterView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 40)
             } else {
-                ForEach(claims, id: \.logId) { claim in
+                ForEach(claims, id: \.logId) { item in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(claim.title)
+                            Text(item.title)
                                 .font(.subheadline)
-                            Text(claim.rewardText)
+                            Text(item.rewardText)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
                         Button {
-                            Task { await claim(logId: claim.logId, taskId: nil) }
+                            Task { await claim(logId: item.logId, taskId: nil) }
                         } label: {
-                            if actingLogId == claim.logId { ProgressView() } else { Text("领取") }
+                            if actingLogId == item.logId { ProgressView() } else { Text("领取") }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(actingLogId != nil)
