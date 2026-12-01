@@ -15,7 +15,8 @@ enum ListKind {
     }
 
     /// 列表接口 wpType：
-    /// "1" 电脑静态、"2" 手机静态；动态 tab 与搜索用的组合值未实测，见 README。
+    /// "1" 电脑静态、"2" 手机静态；动态 tab 的 "3,4,5,6" 与搜索的
+    /// "1,2,3,4,5,6" 已于 2026-11-30 实测可用。
     var wpType: String {
         switch self {
         case .wide: return "1"
@@ -73,7 +74,10 @@ struct WallpaperCardView: View {
                         Color.gray.opacity(0.2)
                     }
                 }
-                .aspectRatio(kind.cardAspectRatio(for: item), contentMode: .fill)
+                // .fit（不是 .fill）：.fill 会为凑满行高把图撑出列宽，
+                // 真机上第一行两张卡就是这么重叠的；.fit 绝不超出列宽。
+                .frame(maxWidth: .infinity)
+                .aspectRatio(kind.cardAspectRatio(for: item), contentMode: .fit)
                 .clipped()
                 .cornerRadius(10)
 

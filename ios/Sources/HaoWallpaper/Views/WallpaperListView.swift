@@ -71,6 +71,7 @@ struct WallpaperListView: View {
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .task {
+                await appState.loadCategoriesIfNeeded()
                 await load(reset: true)
             }
             .sheet(isPresented: $showSite) {
@@ -108,6 +109,11 @@ struct WallpaperListView: View {
                     .foregroundColor(.red)
                     .padding(.bottom)
             }
+        }
+        // iOS 26 的 tab 栏是悬浮胶囊，会盖住最后一行内容；
+        // 底部留出 88pt，最后一行才能完全滑到它上面。
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 88)
         }
         .refreshable {
             await load(reset: true)

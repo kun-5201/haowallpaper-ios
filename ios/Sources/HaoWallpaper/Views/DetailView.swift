@@ -10,10 +10,12 @@ struct DetailView: View {
 
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var favorites: FavoritesStore
+    @EnvironmentObject private var authStore: AuthStore
 
     @State private var showSite = false
     @State private var alertText: String? = nil
     @State private var isSaving = false
+    @State private var isDownloadingOriginal = false
     @State private var videoFailed = false
     @State private var player: AVPlayer? = nil
     @State private var cancellables = Set<AnyCancellable>()
@@ -71,6 +73,24 @@ struct DetailView: View {
                         Text("保存预览图（约 2K）。原图 4K 需在原站登录后下载。")
                             .font(.caption)
                             .foregroundColor(.secondary)
+
+                        Button {
+                            Task { await downloadOriginal() }
+                        } label: {
+                            HStack {
+                                if isDownloadingOriginal { ProgressView() }
+                                Image(systemName: "arrow.down.doc")
+                                Text(authStore.isLoggedIn ? "下载原图" : "下载原图（需登录）")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isDownloadingOriginal)
+                        if !authStore.isLoggedIn {
+                            Text("原站只支持微信扫码登录：点此按钮打开原站，点右上角登录、微信扫一扫，登录成功后 App 自动读取登录状态。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
 
                     HStack(spacing: 12) {
@@ -105,10 +125,20 @@ struct DetailView: View {
             }
             .padding(.bottom)
         }
+        // iOS 26 悬浮 tab 栏会盖住底部内容，留出 88pt。
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 88)
+        }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showSite) {
-            WebViewSheet(url: item.detailURL, title: "原站详情")
+            WebViewSheet(
+                url: item.detailURL,
+                title: "原站详情",
+                onUserDataCookie: { value in
+                    _ = authStore.applyUserDataCookie(value)
+                }
+            )
         }
         .alert("提示",
                isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } }),
@@ -219,6 +249,36 @@ struct DetailView: View {
     }
 
     // MARK: - 保存
+
+    /// 下载原图：未登录时打开原站让用户微信扫码登录（登录成功后 App
+    /// 自动从网页 cookie 读出 token）；登录后调 getCompleteUrl 拿原图直链保存。
+    private func downloadOriginal() async {
+        guard authStore.isLoggedIn else {
+            showSite = true
+            return
+        }
+        isDownloadingOriginal = true
+        defer { isDownloadingOriginal = false }
+        do {
+            switch try await HaoAPI.fetchOriginalURL(wtId: item.wtId) {
+            case .url(let url):
+                if item.isVideo {
+                    try await PhotoSaver.saveVideo(from: url)
+                } else {
+                    try await PhotoSaver.saveImage(from: url)
+                }
+                alertText = "原图已保存到相册"
+            case .queued:
+                alertText = "原图正在准备中，稍后再试一次"
+            }
+        } catch APIError.notLoggedIn {
+            WebView.clearLoginCookies()
+            authStore.logout()
+            alertText = "登录已过期，请在「我的」页重新登录"
+        } catch {
+            alertText = (error as? LocalizedError)?.errorDescription ?? "原图下载失败：\(error.localizedDescription)"
+        }
+    }
 
     private func save() async {
         isSaving = true

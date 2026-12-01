@@ -8,21 +8,49 @@ final class AppState: ObservableObject {
 
     private var didLoad = false
 
+    /// 2026-11-30 实测的 getTypeAll "1" 分类（静态数据，解密验证过）：
+    /// 线上拉取失败时兜底用，保证分类 chips 一直可用；
+    /// 下次启动仍会重新拉取最新的。
+    static let fallbackCategories: [CategoryItem] = [
+        CategoryItem(id: "35c203f75643ac7803b8f706fa91ef40", typeName: "魅力｜迷人", typeCode: "魅力四溢"),
+        CategoryItem(id: "ea0a4b100d440b83f2feec8abbd3d9e1", typeName: "自制｜艺术", typeCode: "自制/艺术"),
+        CategoryItem(id: "760943d7b1ac898ff9eb31900cbf5df7", typeName: "安逸｜自由", typeCode: "安逸/自由"),
+        CategoryItem(id: "55bcd42f60c4631af0a90bacec892958", typeName: "科幻｜星云", typeCode: "科幻/星云"),
+        CategoryItem(id: "553dff627434cc5683a776216c6045d2", typeName: "动漫｜二次元", typeCode: "Anime"),
+        CategoryItem(id: "0202b9e54c3e843a4e70dc0150399d11", typeName: "自然｜风景", typeCode: "风景"),
+        CategoryItem(id: "15ea11c65ce0d00c1e4bf042a66dbe15", typeName: "游戏｜玩具", typeCode: "游戏/玩具"),
+        CategoryItem(id: "25e2d674a895d54b467a9e4820a12e04", typeName: "程序｜代码", typeCode: "程序"),
+        CategoryItem(id: "ef9afbc2abbafdb6c414df491842c735", typeName: "未定义", typeCode: "General"),
+    ]
+
     func loadCategoriesIfNeeded() async {
         guard !didLoad else { return }
         didLoad = true
-        do {
-            let groups = try await HaoAPI.fetchCategories()
-            categories = groups["1"] ?? []
-            categoriesError = nil
-        } catch {
-            // 分类失败不拦列表：chips 只剩「全部」，列表照常能刷。
-            categoriesError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            didLoad = false
+        // 失败重试 3 次（每次间隔 1 秒）：真机上分类和列表同时发请求，
+        // 偶发一次失败不应直接报红；3 次都失败再用静态分类兜底。
+        var lastError: Error?
+        for attempt in 1...3 {
+            do {
+                let groups = try await HaoAPI.fetchCategories()
+                categories = groups["1"] ?? []
+                categoriesError = nil
+                return
+            } catch {
+                lastError = error
+                if attempt < 3 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
         }
+        // 3 次都失败：用已验证的静态分类兜底，列表和筛选照常用，
+        // 下次启动仍会重新拉取最新分类。
+        categories = Self.fallbackCategories
+        categoriesError = nil
+        _ = lastError
     }
 
     func retryCategories() async {
+        didLoad = false
         await loadCategoriesIfNeeded()
     }
 

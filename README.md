@@ -1,7 +1,7 @@
 # 哲风壁纸 HaoWallpaper
 
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
-只做浏览、搜索、收藏和预览图保存；原图 4K 下载需原站账号登录，App 内不做。
+只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
 ## 功能（v1）
 
@@ -72,10 +72,28 @@ xcodebuild archive \
 `ios/Sources/HaoWallpaper/BuildInfo.generated.swift`，该文件不进 git；
 本地构建时它显示「本地构建」。
 
+## v1.0.1（2026-12-01，修用户反馈的三件事）
+
+- **布局**：卡片图比例模式 `.fill` 会把图撑出列宽、第一行两张卡重叠，
+  改成 `.fit`；iOS 26 的 tab 栏是悬浮胶囊，四个页面的滚动区底部都留了
+  88pt，最后一行不再被 tab 栏盖住。
+- **分类**：getTypeAll 接口本身没变（2026-12-01 重测仍是 CBC 格式）；
+  失败时重试 3 次，再失败用 2026-11-30 实测的 9 个分类做静态兜底，
+  chips 一直可用，下次启动仍重新拉取最新分类。
+- **登录**：站方只支持微信扫码登录（2026-12-01 查站方 JS 确认）：
+  原站「登录」弹 WxLogin 二维码（open.weixin.qq.com iframe），扫码确认后
+  站方调 `GET /app/appUser/wxLogin?code=&state=`，把用户信息写进 cookie
+  `userData`（JSON：{code, userName, userImg, userBrief, token}）。
+  App 的 WebView 现在带 UIDelegate（JS 弹框、target=_blank 弹窗）；
+  登录成功后 App 从 WebView 的 cookie 读出 token，之后接口都带这个
+  token。详情页新增「下载原图」按钮：`GET /common/file/getCompleteUrl/<wtId>`
+  拿原图直链保存；返回 202 表示原图正在生成，提示稍后再试。
+
 ## 已知限制
 
-- **原图需登录**：匿名只能保存 2K 预览图（详情页按钮下标注了），原图 4K
-  需在原站登录后下载（我的页有官网入口）。
+- **原图需登录**：匿名只能保存 2K 预览图（详情页按钮下标注了）；登录后
+  详情页「下载原图」按钮调 getCompleteUrl 拿原图直链保存（202 表示原图
+  正在生成，稍后再试）。登录状态由用户真机验证（扫码后 App 是否读到 token）。
 - **搜索 lbName 可能 0 结果**：实测 `wallpaperList` 传 `search:"猫"` 返回 0 条、
   `lbName:"猫"` 也返回 0 条。搜索页不假装精确：点联想词后有结果就展示，
   没有就显示空态 + 去原站搜按钮。

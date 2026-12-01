@@ -149,6 +149,10 @@ struct SearchView: View {
                 .padding(.horizontal)
                 .padding(.bottom)
             }
+            // iOS 26 悬浮 tab 栏会盖住最后一行，底部留出 88pt。
+            .safeAreaInset(edge: .bottom) {
+                Color.clear.frame(height: 88)
+            }
             .refreshable {
                 if let activeTerm {
                     await search(term: activeTerm, reset: true)

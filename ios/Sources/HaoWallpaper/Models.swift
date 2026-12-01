@@ -132,6 +132,12 @@ struct CategoryItem: Identifiable, Codable, Hashable {
     let typeName: String
     let typeCode: String?
 
+    init(id: String, typeName: String, typeCode: String? = nil) {
+        self.id = id
+        self.typeName = typeName
+        self.typeCode = typeCode
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, typeName, typeCode
     }

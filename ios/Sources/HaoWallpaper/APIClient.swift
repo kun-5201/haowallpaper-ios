@@ -10,6 +10,8 @@ enum APIError: LocalizedError {
     case formatChanged
     case serverError(String)
     case invalidResponse
+    /// 登录后接口返回 401：未登录或登录已过期。
+    case notLoggedIn
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +31,8 @@ enum APIError: LocalizedError {
             return message.isEmpty ? "服务器返回错误" : message
         case .invalidResponse:
             return "服务器返回的数据格式不对"
+        case .notLoggedIn:
+            return "未登录或登录已过期，请先登录"
         }
     }
 }
@@ -38,6 +42,10 @@ enum HaoAPI {
     static let siteBase = "https://haowallpaper.com"
     static let apiBase = "https://haowallpaper.com/link"
     static let cdnBase = "https://img.haowallpaper.com"
+
+    /// 登录后的 token（站方 userData cookie 里的 token）：有就用它，
+    /// 没有就用匿名 ack_ token。由 AuthStore 在登录/退出/启动时同步。
+    static var authToken: String?
 
     /// 匿名 token：ack_<毫秒时间戳><0~999999999 随机数>，每次请求新生成一个。
     static func anonymousToken() -> String {
@@ -52,7 +60,7 @@ enum HaoAPI {
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("https://haowallpaper.com/homeView?isSel=false&page=1", forHTTPHeaderField: "Referer")
-        request.setValue(anonymousToken(), forHTTPHeaderField: "token")
+        request.setValue(authToken ?? anonymousToken(), forHTTPHeaderField: "token")
         return request
     }
 
@@ -175,5 +183,90 @@ enum HaoAPI {
         } catch {
             throw APIError.invalidResponse
         }
+    }
+
+    /// 原图下载链接（2026-12-01 查站方 JS 确认的流程）：
+    /// GET /common/file/getCompleteUrl/<wtId>，登录 token 走 `token` 请求头；
+    /// 匿名调返回 401。成功返回原图直链；原图还在生成时返回 202（queued，
+    /// 站方要再拿 ticket 去轮询，App 先提示稍后再试）。
+    enum OriginalURLResult {
+        case url(URL)
+        case queued
+    }
+
+    static func fetchOriginalURL(wtId: String) async throws -> OriginalURLResult {
+        guard let url = URL(string: apiBase + "/common/file/getCompleteUrl/\(wtId)") else {
+            throw APIError.invalidResponse
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: makeRequest(url: url))
+        } catch {
+            throw APIError.network(error)
+        }
+        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        switch httpResponse.statusCode {
+        case 200:
+            break
+        case 202:
+            return .queued
+        case 401:
+            throw APIError.notLoggedIn
+        default:
+            throw APIError.httpStatus(httpResponse.statusCode)
+        }
+        // 200：data 可能是明文 URL 字符串，也可能是加密接口的通用外层
+        // {status,msg,data}（data 是明文 URL 或 CBC 密文），也可能是
+        // {"url": "..."} 对象——三种都兼容处理。
+        if let text = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           text.hasPrefix("http"), let url = URL(string: text) {
+            return .url(url)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.invalidResponse
+        }
+        if let status = json["status"] as? Int {
+            if status == 202 { return .queued }
+            if status == 401 { throw APIError.notLoggedIn }
+            guard status == 200 else { throw APIError.serverError(json["msg"] as? String ?? "") }
+        } else if let status = json["status"] as? String {
+            if status == "202" { return .queued }
+            if status == "401" { throw APIError.notLoggedIn }
+            guard status == "200" else { throw APIError.serverError(json["msg"] as? String ?? "") }
+        }
+        if let dataString = json["data"] as? String {
+            if dataString.hasPrefix("hwa1.") { throw APIError.formatChanged }
+            let plain = dataString.hasPrefix("http")
+                ? dataString
+                : (HaoCrypto.decryptBase64(dataString) ?? "")
+            let candidate = plain
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if candidate.hasPrefix("http"), let url = URL(string: candidate) {
+                return .url(url)
+            }
+            if let plainData = candidate.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: plainData) as? [String: Any],
+               let url = urlFromObject(obj) {
+                return .url(url)
+            }
+        }
+        if let dataObject = json["data"] as? [String: Any],
+           let url = urlFromObject(dataObject) {
+            return .url(url)
+        }
+        throw APIError.invalidResponse
+    }
+
+    private static func urlFromObject(_ obj: [String: Any]) -> URL? {
+        for key in ["url", "completeUrl", "fileUrl", "downloadUrl"] {
+            if let value = obj[key] as? String,
+               value.hasPrefix("http"), let url = URL(string: value) {
+                return url
+            }
+        }
+        return nil
     }
 }
