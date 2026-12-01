@@ -90,6 +90,58 @@ enum HaoAPI {
         case loggedIn(LoginUserData)
     }
 
+    /// 站方 `Mt()`（BgXiOkwf.js）的等价实现：最多拆 3 层 `data`，取带非空
+    /// token 的那层。唯一没排除过的可能（v2.1.5 仍报无法登录后查到）：
+    /// 登录成功时 `data` 可能根本不是密文字串，而已经是明文对象——旧代码
+    /// 只认 `data` 是字串（`json["data"] as? String`），`data` 是对象就
+    /// 直接当 pending，永远检不出登录。所以这里双格式兼容：
+    /// - `data` 是字串：按老路解密 → 解析 → 继续拆；
+    /// - `data` 是字典：直接对它拆；
+    /// - 顶层自己带 token：也认。
+    /// 循环 4 次 = 顶层 + 最多拆 3 层 data，与站方 Mt() 一致。
+    /// 解密失败 / 拆不到 token 返回 nil（调用方当 pending）。
+    static func unwrapUser(from value: Any?) -> LoginUserData? {
+        var current = value
+        for _ in 0..<4 {
+            guard let dict = current as? [String: Any] else { return nil }
+            if let token = dict["token"] as? String, !token.isEmpty {
+                // 直接从找到 token 的这层 dict 手动拼：不要用 JSONDecoder
+                // 解最外层——LoginUserData 全字段 Optional，解最外层永远
+                // 成功；用户信息嵌在 data 里一层时解出来 token 是 nil，
+                // 登录就丢了（2026-12-02 用户实报「登录了不成功」就是这个 bug）。
+                return LoginUserData(
+                    code: dict["code"] as? String,
+                    userName: dict["userName"] as? String,
+                    userImg: dict["userImg"] as? String,
+                    userBrief: dict["userBrief"] as? String,
+                    token: token
+                )
+            }
+            guard let next = dict["data"] else { return nil }
+            if let cipherText = next as? String, !cipherText.isEmpty {
+                // 密文字串：先解密再解析；解不开也试一把当作明文 JSON
+                //（站方可能直接返回明文串），都不行才认 pending。
+                if cipherText.hasPrefix("hwa1.") { return nil }
+                if let plainJSON = HaoCrypto.decryptBase64(cipherText),
+                   let plainData = plainJSON.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: plainData) {
+                    current = parsed
+                } else if let plainData = cipherText.data(using: .utf8),
+                          let parsed = try? JSONSerialization.jsonObject(with: plainData) {
+                    current = parsed
+                } else {
+                    return nil
+                }
+            } else if next is [String: Any] {
+                // 明文对象：直接拆。
+                current = next
+            } else {
+                return nil
+            }
+        }
+        return nil
+    }
+
     /// 扫码登录状态轮询（2026-12-01 查站方 JS `BgXiOkwf.js` 确认的流程）：
     /// App 自己生成一个 state（uuid）拼进微信 qrconnect 链接，用户扫码确认后，
     /// 站方把登录结果挂在这个 state 上；App 每 2 秒调一次
@@ -121,34 +173,14 @@ enum HaoAPI {
             throw APIError.serverError((json["msg"] as? String) ?? "登录已失效，请重新扫码")
         }
         guard status == 200 else { return .pending }
-        guard let cipherText = json["data"] as? String, !cipherText.isEmpty else {
-            return .pending
+        // 顶层 data 是 hwa1. 新格式：格式变了，抛出去让调用方知道。
+        if let cipherText = json["data"] as? String, cipherText.hasPrefix("hwa1.") {
+            throw APIError.formatChanged
         }
-        if cipherText.hasPrefix("hwa1.") { throw APIError.formatChanged }
-        guard let plainJSON = HaoCrypto.decryptBase64(cipherText),
-              let plainData = plainJSON.data(using: .utf8),
-              var current = try? JSONSerialization.jsonObject(with: plainData) else {
-            return .pending
-        }
-        // 站方 Mt()：最多拆 3 层 data，直到拿到带 token 的对象。
-        for _ in 0..<3 {
-            guard let dict = current as? [String: Any] else { return .pending }
-            if let token = dict["token"] as? String, !token.isEmpty {
-                // 直接从找到 token 的这层 dict 手动拼：不要用 JSONDecoder
-                // 解最外层 plainData——LoginUserData 全字段 Optional，
-                // 解最外层永远成功；用户信息嵌在 data 里一层时解出来
-                // token 是 nil，登录就丢了（2026-12-02 用户实报
-                //「登录了不成功」就是这个 bug）。
-                return .loggedIn(LoginUserData(
-                    code: dict["code"] as? String,
-                    userName: dict["userName"] as? String,
-                    userImg: dict["userImg"] as? String,
-                    userBrief: dict["userBrief"] as? String,
-                    token: token
-                ))
-            }
-            guard let next = dict["data"] else { return .pending }
-            current = next
+        // 双格式兼容（v2.1.6）：data 是密文字串还是明文对象、顶层自己带
+        // token，都由 unwrapUser 一并处理；拆不到才当 pending。
+        if let user = unwrapUser(from: json) {
+            return .loggedIn(user)
         }
         return .pending
     }

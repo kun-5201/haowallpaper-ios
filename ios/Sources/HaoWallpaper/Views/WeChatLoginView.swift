@@ -1,15 +1,23 @@
 import SwiftUI
 
-/// 微信扫码登录（v2.1.5，2026-12-02 定：修「还是无法登录」）:
+/// 微信扫码登录（v2.1.6，2026-12-02 定：修 v2.1.5 仍报「还是无法登录」）:
 ///
-/// 决定性证据（实测，不是猜测）：用户微信收到两次「登录操作通知」（04:21、
-/// 04:22），微信账号 "kun" 在 haowallpaper.com 上完成了网站登录授权；用户
-/// 发来的 App 截图里的二维码解出来是 confirm?uuid=031Rrie44NKPkl2h，拿
-/// 这个票去问长轮询返回 `window.wx_errcode=405;window.wx_code='051CLP...';`
-/// ——405 已确认，授权码还在、没被用掉。证明 App 的长轮询根本没处理这个
-/// 405（处理过会 GET 站方回调把码用掉），App 的 stateLogin 轮询也没检出
-/// 登录（用户点了「我已完成登录」也还是“还没检测到登录”）。毛病在 App 侧
-/// 的“检出”环节，不在微信授权。v2.1.5 修三处：
+/// v2.1.6 唯一没排除的可能：登录成功时 stateLogin 的 `data` 根本不是密文
+/// 字串，而已经是明文对象。旧代码只认 `data` 是字串，`data` 是对象就直接
+/// 当 pending，永远检不出登录。修法：双格式兼容——`pollLoginState` 与
+/// wxLogin 回调的响应解析共用 `HaoAPI.unwrapUser`（密文字串先解密、明文
+/// 对象直接拆、顶层自带 token 也认，最多拆 3 层 data）；回调解析出用户
+/// 就立即登录，不等 stateLogin 轮询。
+///
+/// v2.1.5 决定性证据（实测，不是猜测）：用户微信收到两次「登录操作通知」
+///（04:21、04:22），微信账号 "kun" 在 haowallpaper.com 上完成了网站登录
+/// 授权；用户发来的 App 截图里的二维码解出来是
+/// confirm?uuid=031Rrie44NKPkl2h，拿这个票去问长轮询返回
+/// `window.wx_errcode=405;window.wx_code='051CLP...';`——405 已确认，授权
+/// 码还在、没被用掉。证明 App 的长轮询根本没处理这个 405（处理过会 GET
+/// 站方回调把码用掉），App 的 stateLogin 轮询也没检出登录（用户点了「我
+/// 已完成登录」也还是“还没检测到登录”）。毛病在 App 侧的“检出”环节，
+/// 不在微信授权。v2.1.5 修三处：
 /// 1. stateLogin 不带 token 头：站方自己的 stateLogin / wxLogin 调用都写
 ///    `authMode: 'none'`（BgXiOkwf.js 的 Rt/zt），即不带 token；App 之前
 ///    带 `token: ack_...` 请求头，站方就不返回登录数据。
@@ -141,8 +149,9 @@ struct WeChatLoginView: View {
     /// 2 秒后继续；402 二维码过期 → 返回 .expired（调用方换码重跑）；
     /// 500 → 200 毫秒后重试；405 已确认 → `wx_code` 就是授权码，立即 GET
     /// 站方回调 `https://haowallpaper.com/link/app/appUser/wxLogin?code=...&state=...`
-    ///（站方收到这个 GET 才把登录结果挂到 state 上），然后等 stateLogin
-    /// 轮询拿到用户即登录成功。
+    ///（站方收到这个 GET 才把登录结果挂到 state 上），拿回响应解析（密文
+    /// 或明文两种都认）：解析出带 token 的用户就立即登录，不等 stateLogin
+    /// 轮询；解析不出才继续等轮询。
     /// 网络出错/超时/响应解析失败都重试继续跑，不要停——微信自己的页面
     /// 就是出错就停，才会永远卡在二维码上。
     private func longPoll(generation: Int, ticket: String) async -> LongPollResult {
@@ -215,9 +224,21 @@ struct WeChatLoginView: View {
                         URLQueryItem(name: "state", value: state),
                     ]
                     if let callbackURL = callback.url {
-                        // 只管把 code 送到站方；登录本身以 stateLogin 轮询为准，
-                        // 不解析这个 GET 的返回。
-                        _ = try? await URLSession.shared.data(from: callbackURL)
+                        // 拿回响应解析：站方回调可能直接返回带 token 的用户
+                        // 信息（密文字串和明文对象两种都认，复用
+                        // HaoAPI.unwrapUser）。解析出来就立即登录，不等
+                        // stateLogin 轮询；解析不出才继续等轮询。这个 GET
+                        // 本身不带 token（与 stateLogin 一致）。
+                        do {
+                            let (callbackData, _) = try await URLSession.shared.data(from: callbackURL)
+                            if let callbackJSON = try? JSONSerialization.jsonObject(with: callbackData),
+                               let user = HaoAPI.unwrapUser(from: callbackJSON) {
+                                authStore.apply(user)
+                                succeed()
+                            }
+                        } catch {
+                            // 回调失败 / 解析不出：继续等 stateLogin 轮询。
+                        }
                     }
                 }
                 return .done

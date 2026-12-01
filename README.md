@@ -3,6 +3,29 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.6（2026-12-02，修 v2.1.5 仍报「还是无法登录」）
+
+- **唯一没排除的可能**：登录成功时 stateLogin 的 `data` 可能根本不是密文
+  字串，而已经是明文对象（或顶层直接就是用户信息）。旧代码只认 `data` 是
+  字串，`data` 是对象就直接当 pending，永远检不出登录；wxLogin 回调的响应
+  也完全没解析（直接丢掉）。成功态的响应从来没实测过（只测过未登录态的
+  305），所以这是最后一块没验过的拼图。
+- **改了什么（只动登录相关）**：① `HaoAPI.unwrapUser(from:)`：把“最多拆
+  3 层 data 找带非空 token 的对象”抽成 helper，`pollLoginState` 与 wxLogin
+  回调共用；双格式兼容——`data` 是密文字串先解密再拆（解不开也试一把当作
+  明文 JSON），`data` 是字典直接拆，顶层自己带 token 也认；解密失败 / 拆
+  不到 token 才当 pending。② 长轮询 405 里解析 wxLogin 回调的响应：拿回
+  响应用同一个 helper 解析，解析出带 token 的用户就立即 `authStore.apply`
+  + `succeed()`，不等 stateLogin 轮询；解析不出才继续等轮询（保持现有
+  行为）。回调的 GET 本身不带 token（与 stateLogin 一致）。
+- **保留**：stateLogin 不带 token 头；「重新获取」不换 state；长轮询多票
+  并行；保存二维码、四步指引、手动补查按钮、票过期自动换码、长轮询出错
+  重试、轮询 2 秒 / 429 等 4 秒 / 回前台立即再问。
+- **不改的**：不用 WKWebView、SFSafariViewController、ASWebAuthenticationSession，
+  不做 UA 伪装，不引入 WebKit，不本地画码；qrURL 参数不变。登录仍需用户真
+  机验证。
+- 关于只写版本号 2.1.6，不写构建日期、构建号、Commit。
+
 ## v2.1.5（2026-12-02，修「还是无法登录」）
 
 - **决定性证据（实测，不是猜测）**：用户微信收到两次「登录操作通知」（04:21、
