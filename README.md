@@ -3,6 +3,25 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.9（2026-12-02，WKWebView 改桌面 UA）
+
+- **根因（查站方 JS 确认）**：v2.1.8 的 WKWebView 打开站方后，站方弹
+  `wechat-guide` 弹窗（Fot5WT6y.js），文案「当前浏览器无法使用微信登录」，
+  让用户去微信搜公众号「哲风壁纸」进官网。站方 `l6-GYTQ3.js` 的 `Ja(e)`
+  按设备决定登录方式：`inWechat` → oauth；iPad 真 Safari → qrcode；**手机
+  （isMobile）→ 一律 `guide`（就是这个弹窗）**；桌面 → qrcode。也就是说站方
+  在手机浏览器上根本不给二维码，只给指引弹窗——WKWebView 和 Safari 在手机上
+  都一样，都会弹这个。不是 UA 写错了，是站方按“手机”直接给了指引。
+- **改了什么（只改登录页 UA 一处）**：登录页 WKWebView 加
+  `customUserAgent`，设为桌面 Safari UA（`Mozilla/5.0 (Macintosh; Intel
+  Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0
+  Safari/605.1.15`），在 `load` 之前设置。站方以为是桌面浏览器，走 `qrcode`
+  那一路、显示二维码；站方自己的二维码 + stateLogin 轮询在 WebView 里跑，
+  登上后写 `userData` cookie，App 照旧每 2 秒查 cookie 取登录结果。不要用手
+  机 UA，不要伪装成微信。
+- **不改的**：除 UA 外什么都不动。登录仍需用户真机验证。
+- 关于只写版本号 2.1.9，不写构建日期、构建号、Commit。
+
 ## v2.1.8（2026-12-02，登录改走站方浏览器流程）
 
 - **为什么换方向（用户要求）**：原生复刻登录 v2.1.1–v2.1.6 六次都失败。

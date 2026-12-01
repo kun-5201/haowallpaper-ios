@@ -1,18 +1,20 @@
 import SwiftUI
 import WebKit
 
-/// 微信扫码登录（v2.1.8，2026-12-02 定：改走站方浏览器流程）:
+/// 微信扫码登录（v2.1.9，2026-12-02 定：WKWebView 改桌面 UA）:
 ///
-/// 原生复刻登录 v2.1.1–v2.1.6 六次都失败：最后一次实测（06:00），用户截图
-/// 二维码的票长轮询返回 405 + 授权码（授权确实成功了），拿码去问站方回调
-/// 返回「微信授权请求已处理」（码已被用掉），但 App 的 stateLogin 轮询始终
-/// 检不出登录。原生链路（取票、长轮询、stateLogin）怎么修都不通。
+/// v2.1.8 的 WKWebView 打开站方后，站方弹 `wechat-guide` 弹窗（Fot5WT6y.js），
+/// 文案「当前浏览器无法使用微信登录」，让用户去微信搜公众号「哲风壁纸」进官网。
+/// 根因（查站方 JS 确认）：站方 `l6-GYTQ3.js` 的 `Ja(e)` 按设备决定登录方式——
+/// `inWechat` → oauth；iPad 真 Safari → qrcode；**手机（isMobile）→ 一律
+/// `guide`（就是这个弹窗）**；桌面 → qrcode。也就是说站方在手机浏览器上根本
+/// 不给二维码，只给指引弹窗——WKWebView 和 Safari 在手机上都一样，都会弹这个。
+/// 修法：WKWebView 的 UA 改成桌面 Safari，让站方以为是桌面浏览器，走 `qrcode`
+/// 那一路、显示二维码。站方自己的二维码 + stateLogin 轮询在 WebView 里跑，登上
+/// 后写 userData cookie，App 照旧每 2 秒查 cookie 取登录结果。
 ///
-/// 站方自己的登录在 Safari 里是通的：站方 JS 自己跑 stateLogin 轮询，扫码
-/// 确认后在站内写 userData cookie（JSON：{code, userName, userImg,
-/// userBrief, token}，maxAge 150 天）。本页不再自己复刻扫码登录，直接用
-/// WKWebView（系统浏览器内核，默认 Safari 系 UA，不伪装成微信）打开站方
-/// 首页，走站方自己的登录流程（点登录 → 微信扫码框 → 微信里确认授权 →
+/// 其余沿用 v2.1.8：不再自己复刻扫码登录，直接用 WKWebView（系统浏览器内核）
+/// 打开站方首页，走站方自己的登录流程（点登录 → 微信扫码框 → 微信里确认授权 →
 /// 站方自己检出登录、写 cookie）；App 每 2 秒从 WKWebView 的 cookie 里找
 /// userData，读到就存 token、关页。登录成功后调用方继续干它刚才要干的事
 ///（比如详情页点下载原图：登录成功后直接接着下载原图）。
@@ -111,18 +113,26 @@ private final class WebViewBox: ObservableObject {
     var webView: WKWebView?
 }
 
-/// 站方首页的 WKWebView（系统浏览器内核，默认 Safari 系 UA，不伪装成微信）：
+/// 站方首页的 WKWebView（系统浏览器内核，桌面 Safari UA）：
 /// 站方自己的登录流程（点登录 → 微信扫码框 → 微信里确认 → 站方自己检出
 /// 登录、写 userData cookie）全程在里面跑，App 不插手，只从 cookie 里读结果。
+/// UA 必须是桌面 Safari（v2.1.9）：站方按手机（isMobile）一律给 `guide` 指引
+/// 弹窗、不给二维码；桌面 UA 才能走 `qrcode` 那一路、显示二维码。不要用手机
+/// UA，不要伪装成微信。customUserAgent 必须在 load 之前设置才生效。
 private struct SiteWebView: UIViewRepresentable {
     let url: URL
     let box: WebViewBox
+
+    /// 桌面 Safari UA（macOS 10.15.7 + Safari 17.0）：让站方以为是桌面浏览器。
+    private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         let webView = WKWebView(frame: .zero, configuration: configuration)
         box.webView = webView
+        // 桌面 UA 必须在 load 之前设置，否则首个请求还是手机 UA、站方照样弹指引。
+        webView.customUserAgent = Self.desktopUserAgent
         webView.load(URLRequest(url: url))
         return webView
     }
