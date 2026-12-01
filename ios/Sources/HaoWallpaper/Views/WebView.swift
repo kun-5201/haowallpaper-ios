@@ -36,11 +36,11 @@ struct WebView: UIViewRepresentable {
 
     /// 清掉登录 cookie（退出登录用）。
     static func clearLoginCookies() {
-        Task {
-            let store = WKWebsiteDataStore.default().httpCookieStore
-            let cookies = await store.getAllCookies()
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
             for cookie in cookies where cookie.name == "userData" {
-                await store.deleteCookie(cookie)
+                // deleteCookie 只有 async 重载，在 Task 里调。
+                Task { await store.deleteCookie(cookie) }
             }
         }
     }
@@ -54,8 +54,8 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let onUserDataCookie else { return }
-            Task {
-                let cookies = await webView.configuration.websiteDataStore.httpCookieStore.getAllCookies()
+            // 注意：这个 SDK 里 getAllCookies 只有回调版，没有 async 版。
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                 if let cookie = cookies.first(where: { $0.name == "userData" && !$0.value.isEmpty }) {
                     onUserDataCookie(cookie.value)
                 }
