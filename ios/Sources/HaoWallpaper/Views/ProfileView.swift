@@ -98,7 +98,7 @@ struct ProfileView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于")
                             .font(.headline)
-                        infoRow(label: "版本", value: "1.0.2（build 3）")
+                        infoRow(label: "版本", value: "1.0.3（build 4）")
                         infoRow(label: "Commit", value: BuildInfo.shortCommit)
                         infoRow(label: "构建号", value: BuildInfo.build)
                         infoRow(label: "构建日期", value: BuildInfo.date)

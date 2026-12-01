@@ -84,13 +84,31 @@ struct WeChatLoginView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("打开微信「扫一扫」，扫码后在手机上确认登录。")
-                    Text("同一台手机：可截图保存二维码，再到微信扫一扫里选相册图片识别。")
+                    Text("扫码须用另一台设备：微信不让从相册识别登录二维码，长按、截图、相册都不行（见扫码提醒页）。")
+                    Text("点下面「发到其他设备扫码」，把链接发到电脑或另一台手机上打开，显示出二维码，再用本机微信「扫一扫」对着屏幕扫——扫完 App 里自动登录。")
                     Text("登录后每天可下载原图 10 次。")
                 }
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .padding(.horizontal)
+
+                // 发到其他设备：二维码链接里带了这次登录的 state，
+                // 在哪台设备上打开、显示的都是同一个码；扫完站方把
+                // 登录结果挂在这个 state 上，App 的轮询照样收到。
+                HStack(spacing: 12) {
+                    ShareLink(item: qrURL) {
+                        Label("发到其他设备扫码", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        UIPasteboard.general.string = qrURL.absoluteString
+                        statusText = "链接已复制，到电脑浏览器里打开再扫码"
+                    } label: {
+                        Label("复制链接", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.top, 4)
 
                 Spacer()
             }
