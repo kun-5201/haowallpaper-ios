@@ -152,11 +152,11 @@ private struct CommentRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(comment.userName.isEmpty ? "匿名用户" : comment.userName)
+                    Text(comment.userName.flatMap { $0.isEmpty ? nil : $0 } ?? "匿名用户")
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .lineLimit(1)
-                    if comment.pinned {
+                    if comment.pinned == true {
                         Text("置顶")
                             .font(.caption2)
                             .padding(.horizontal, 6)
@@ -165,17 +165,17 @@ private struct CommentRowView: View {
                             .cornerRadius(8)
                     }
                     Spacer()
-                    Text(comment.createTime)
+                    Text(comment.createTime ?? "")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
 
-                Text(comment.content)
+                Text(comment.content ?? "")
                     .font(.subheadline)
 
                 HStack(spacing: 4) {
                     Image(systemName: "hand.thumbsup")
-                    Text("\(comment.likeCount)")
+                    Text("\(comment.likeCount ?? 0)")
                 }
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -186,11 +186,11 @@ private struct CommentRowView: View {
                             HStack(alignment: .top, spacing: 8) {
                                 avatarView(userImg: reply.userImg, size: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(reply.userName.isEmpty ? "匿名用户" : reply.userName)
+                                    Text(reply.userName.flatMap { $0.isEmpty ? nil : $0 } ?? "匿名用户")
                                         .font(.caption)
                                         .fontWeight(.semibold)
                                         .lineLimit(1)
-                                    Text(reply.content)
+                                    Text(reply.content ?? "")
                                         .font(.caption)
                                 }
                             }
