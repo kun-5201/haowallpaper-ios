@@ -3,6 +3,30 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.2（2026-12-02，修扫码登录长轮询）
+
+- **根因（已实测证实）**：微信登录码的传递不是扫码就自动完成的。qrconnect 页里
+  的 JS 会长轮询微信 `https://long.open.weixin.qq.com/connect/l/qrconnect?uuid=<ticket>`，
+  用户在微信里点确认后，长轮询返回确认 + 授权码，页面的 JS 再跳转到
+  `redirect_uri?code=...&state=...`，站方收到这个 GET 才把登录结果挂到 state 上，
+  App 的 stateLogin 轮询才能拿到。v2.1.1 只取了二维码图片显示，从没跑过这个长轮询——
+  所以用户扫了、确认了，站方却永远收不到 code，App 轮询 stateLogin 永远是 305，
+  只能等过期（用户 2026-12-02 实报「还是无法登录」）。二维码和 token 解析都没问题。
+- **长轮询修法（照搬 qrconnect 页 JS 的逻辑）**：`GET /connect/l/qrconnect?uuid=<ticket>`，
+  每次请求超时 35 秒（页里是 30 秒）；后续轮询带 `&last=<上一次的 errcode>`（408 之后
+  那次不带，其余带）。响应是 JS 片段 `window.wx_errcode=408;window.wx_code='';`，正则提
+  errcode 与 wx_code：408 未扫 → 2 秒后继续；404 已扫未确认 → 界面显示「扫描成功，在微信
+  中轻触允许即可登录」，0.1 秒后继续；403 用户取消 → 显示「你已取消此次登录」，2 秒后继续；
+  402 二维码过期 → 按现有过期处理；500 → 200 毫秒后重试；405 已确认 → wx_code 就是授权码，
+  立即 GET `https://haowallpaper.com/link/app/appUser/wxLogin?code=<wx_code>&state=<本次 state>`
+ （code 与 state 正常做 URL 编码；这一步就是站方存登录的那一步，之前一直缺的就是它），
+  然后等现有的 stateLogin 轮询拿到用户即登录成功（不解析这个 GET 的返回去登录，一切以
+  stateLogin 轮询结果为准）。长轮询与 stateLogin 轮询同时跑，先成功者赢；两个循环共用
+  同一个 115 秒过期 deadline 与同一个 generation 计数（refresh 换 state 时两个都停掉重开）。
+- 其余登录逻辑不动（二维码仍取微信真码、token 解析仍按 v2.1.1 的修法、ShareLink 与复制
+  链接保留）。登录仍需用户真机验证（扫码确认后 App 是否读到 token 并保持登录态）。
+- 关于只写版本号 2.1.2，不写构建日期、构建号、Commit。
+
 ## v2.1.1（2026-12-02，修扫码登录与头像裁剪）
 
 - **登录二维码：不再本地画码，显示微信服务器发的真二维码（根因已实测证实）**：
