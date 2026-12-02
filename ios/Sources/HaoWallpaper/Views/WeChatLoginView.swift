@@ -1,8 +1,17 @@
 import SwiftUI
 import WebKit
 
-/// 微信扫码登录（v2.1.12，2026-12-02：自动点登录只有二维码框真的打开才算
-/// 成功，没打开就一直重试；选择器不依赖标签，顶栏头像按钮也能点到）:
+/// 微信扫码登录（v2.1.13，2026-12-02：登录检测改成 JS 里读 cookie 并解析）:
+///
+/// v2.1.12 仍不通（用户 21:53 视频证实）：站方在 WKWebView 里已经是登录
+/// 状态（顶栏头像都出来了，有 99+ 消息角标），但登录页不自动关、App 的
+/// 「我的」页和详情页仍显示「需登录」。根因是 App 读登录只靠 Swift 侧查
+/// cookie store + document.cookie 再用 Swift 的 JSONSerialization 解析，
+/// 这条解析链路（URL 解码 + JSONSerialization + 双重编码分支）在真机上
+/// 就是不可靠，2.1.11 修过一次仍检不出。修法：登录检测改成一段 JS 全做
+/// 完——浏览器自己的 decodeURIComponent + JSON.parse，跟站方写 cookie
+/// 用的同一套，不会错；Swift 侧只解析 JS 返回的很薄的一层 JSON。原来的
+/// 两条 Swift 路径保留做兜底。
 ///
 /// v2.1.10 的自动点登录没生效（用户 21:36 截图：登录页仍是首页壁纸墙，没
 /// 有二维码框）：① `openLoginJS` 只认 `button[aria-label="微信登录"]`，
@@ -83,6 +92,26 @@ struct WeChatLoginView: View {
           if (pick('登录')) return 'clicked';
           if (pick('微信登录')) return 'clicked';
           return 'notfound';
+        })()
+        """
+
+    /// 在 JS 里读登录结果并解析完：从 document.cookie 取 userData，用浏览
+    /// 器自己的 decodeURIComponent + JSON.parse 解析（跟站方写 cookie 用
+    /// 的同一套）；结果是 String 就再 JSON.parse 一次（双重编码）。取到
+    /// 字典后只返回 {token, userName, userImg, userBrief, code} 五个字段
+    /// 拼成的 JSON 字符串；取不到、解析失败、token 为空都返回空串，不抛错。
+    /// Swift 侧只解析这层很薄的单层 JSON，不再靠 Swift 侧解双重编码。
+    fileprivate static let readLoginJS = """
+        (function(){
+          try {
+            var m = document.cookie.match(/(?:^|; )userData=([^;]*)/);
+            if (!m) return '';
+            var o = JSON.parse(decodeURIComponent(m[1]));
+            if (typeof o === 'string') o = JSON.parse(o);
+            if (!o || typeof o !== 'object' || typeof o.token !== 'string' || !o.token) return '';
+            var s = function(x){ return (x === undefined || x === null) ? '' : String(x); };
+            return JSON.stringify({token: o.token, userName: s(o.userName), userImg: s(o.userImg), userBrief: s(o.userBrief), code: s(o.code)});
+          } catch (e) { return ''; }
         })()
         """
 
@@ -168,12 +197,23 @@ struct WeChatLoginView: View {
         }
     }
 
-    /// 从 WKWebView 里取登录结果：先查 cookie store 的 userData，再查
-    /// document.cookie 兜底。读到就 authStore.applyUserDataCookie 存好，
-    /// 成功返回 true；查不到返回 false，调用方继续等。
+    /// 从 WKWebView 里取登录结果，三条路任何一条读到 token 都算成功：
+    /// ① JS 里读并解析 userData（主力，浏览器自己的 decodeURIComponent +
+    /// JSON.parse，跟站方写 cookie 用的同一套）；② cookie store 兜底；
+    /// ③ document.cookie 字符串拆分兜底。都读不到返回 false，调用方继续等。
     private func checkLoginFromWebView() async -> Bool {
         guard !didSucceed, let webView = webViewBox.webView else { return false }
-        // ① cookie store（站方登录后写的 userData cookie 一定在这里）。
+        // ① JS 路径：解析在 JS 里全做完，Swift 侧只解一层很薄的 JSON。
+        if let json = await evalJS(Self.readLoginJS),
+           !json.isEmpty,
+           let data = json.data(using: .utf8),
+           let user = try? JSONDecoder().decode(LoginUserData.self, from: data),
+           let token = user.token, !token.isEmpty {
+            authStore.apply(user)
+            succeed()
+            return true
+        }
+        // ② cookie store 兜底（站方登录后写的 userData cookie 一定在这里）。
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                 continuation.resume(returning: cookies)
@@ -184,7 +224,7 @@ struct WeChatLoginView: View {
             succeed()
             return true
         }
-        // ② document.cookie 兜底（JS 刚写的 cookie 同步到 store 之前）。
+        // ③ document.cookie 兜底（JS 刚写的 cookie 同步到 store 之前）。
         let cookieString: String? = await withCheckedContinuation { continuation in
             webView.evaluateJavaScript("document.cookie") { result, _ in
                 continuation.resume(returning: result as? String)

@@ -3,6 +3,11 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.13（2026-12-02，登录检测改成 JS 里读 cookie 并解析）
+
+- **根因（用户 21:53 视频证实）**：站方在 WKWebView 里已经是登录状态（顶栏头像都出来了，有 99+ 消息角标），但登录页不自动关、App 的「我的」页和详情页仍显示「需登录」。App 读登录只靠 Swift 侧查 cookie store + document.cookie 再用 Swift 的 JSONSerialization 解析，这条解析链路（URL 解码 + JSONSerialization + 双重编码分支）在真机上就是不可靠，2.1.11 修过一次仍检不出。
+- **改了什么（只改 `WeChatLoginView.swift` 的登录检测）**：新增 `readLoginJS`，登录检测在 JS 里全做完——从 `document.cookie` 取 userData，用浏览器自己的 `decodeURIComponent` + `JSON.parse` 解析（跟站方写 cookie 用的同一套），结果是 String 就再 `JSON.parse` 一次（双重编码），只返回 `{token, userName, userImg, userBrief, code}` 五个字段拼成的 JSON 字符串，取不到、解析失败、token 为空都返回空串；Swift 侧只解析这层很薄的单层 JSON，取到 token 就用 `authStore.apply(_:)` 存好、关页。原来的两条 Swift 路径（cookie store + document.cookie 字符串拆分 + `applyUserDataCookie`）保留做兜底，三条路任何一条读到 token 都算登录成功。
+
 ## v2.1.12（2026-12-02，自动点登录只有二维码框真的打开才算成功）
 
 - **根因（用户 21:36 两张截图证实）**：v2.1.10 的「自动点站方登录」没生
