@@ -3,6 +3,29 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.12（2026-12-02，自动点登录只有二维码框真的打开才算成功）
+
+- **根因（用户 21:36 两张截图证实）**：v2.1.10 的「自动点站方登录」没生
+  效，登录页打开后仍是站方首页壁纸墙，没有弹出二维码框。两个问题：①
+  `openLoginJS` 只认 `button[aria-label="微信登录"]`，而站方顶栏登录按钮
+  是一个带圆形头像的 button（class 含 `tr-capsule__ava is-login`，上面没
+  有「登录」文字），一旦站方改版换标签就找不到；② 更关键的是 Swift 侧
+  `maintainLoginModal` 收到 'clicked' 就把 `loginAutoOpened` 置 true、不
+  再重试——'clicked' 只表示点了按钮，不代表二维码框真的打开了，如果这次
+  点击没把框打开（水合未完成、事件没触发、框渲染慢），App 就永远不再点登
+  录，只在二维码刷新分支里空转，登录框永远出不来。
+- **改了什么（只改 `WeChatLoginView.swift` 两处）**：① `maintainLoginModal`
+  里只有 JS 返回 'open'（二维码框真的在页面上）才把 `loginAutoOpened` 置
+  true，'clicked'/'notfound' 都下轮继续试，直到框打开为止；② `openLoginJS`
+  选择器放宽、不依赖标签：先看二维码框在不在，任意标签的
+  `[aria-label="微信登录"]`，class 含 `tr-capsule__ava` 且含 `is-login`
+  的元素（顶栏那个带头像的登录按钮），文本正好是「登录」/「微信登录」的
+  button/a/div/span（只点最里层那个，跳过只是包着入口的外层容器）。只点
+  可见元素。二维码过期刷新那段不动。
+- **不改的**：WKWebView 桌面 UA、每 2 秒查 userData cookie（v2.1.11 的双重
+  编码解析已修好）、登录页标题、取消按钮、底部小字。登录仍需用户真机验证。
+- 关于只写版本号 2.1.12，不写构建日期、构建号、Commit。
+
 ## v2.1.11（2026-12-02，userData cookie 双重编码修解析）
 
 - **根因（用户 15:07 贴的真实 cookie 证实）**：用户在站方其实已经登上了，

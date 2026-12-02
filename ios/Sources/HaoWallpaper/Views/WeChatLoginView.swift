@@ -1,14 +1,28 @@
 import SwiftUI
 import WebKit
 
-/// 微信扫码登录（v2.1.10，2026-12-02：登录页自动弹二维码 + 过期自动刷新）:
+/// 微信扫码登录（v2.1.12，2026-12-02：自动点登录只有二维码框真的打开才算
+/// 成功，没打开就一直重试；选择器不依赖标签，顶栏头像按钮也能点到）:
 ///
-/// v2.1.9 的 WKWebView 只打开站方首页，站方首页默认不弹登录，用户还得在站方
-/// 页面里再点一次右上角「登录」才会出二维码；用户视频（07:03）证实：点登录
-/// 进来看到的是首页壁纸墙，到不了登录那一步，就算二维码出来也 2 分钟就过期。
-/// 修法（只改登录页 WKWebView 两处）：① 页面加载完自动点站方顶栏「登录」，
-/// 二维码框立刻弹出来；② 轮询时检测到二维码过期（「点击刷新」按钮出现）就
-/// 自动点刷新换一张新码。站方自己的二维码 + stateLogin 轮询在 WebView 里跑，
+/// v2.1.10 的自动点登录没生效（用户 21:36 截图：登录页仍是首页壁纸墙，没
+/// 有二维码框）：① `openLoginJS` 只认 `button[aria-label="微信登录"]`，
+/// 而站方顶栏登录按钮是一个带圆形头像的 button（class 含
+/// `tr-capsule__ava is-login`，上面没有「登录」文字），一旦站方改版换标签
+/// 就找不到；② 更关键的是 Swift 侧收到 'clicked' 就把 `loginAutoOpened`
+/// 置 true、不再重试——'clicked' 只表示点了按钮，不代表框真的打开了，点
+/// 击落空后 App 就永远不再点登录，只在二维码刷新分支里空转。修法（只改
+/// 登录页自动点登录两处）：① 只有 JS 返回 'open'（框真的在页面上）才置
+/// true，'clicked'/'notfound' 都下轮继续试；② 选择器放宽、不依赖标签：
+/// 任意标签的 `[aria-label="微信登录"]`、class 含 `tr-capsule__ava` 且含
+/// `is-login` 的元素、文本「登录」/「微信登录」的 button/a/div/span（只
+/// 点最里层那个）。二维码过期刷新那段不动。
+///
+/// v2.1.10 的背景：v2.1.9 的 WKWebView 只打开站方首页，站方首页默认不弹
+/// 登录，用户还得在站方页面里再点一次右上角「登录」才会出二维码；用户视频
+///（07:03）证实：点登录进来看到的是首页壁纸墙，到不了登录那一步，就算二
+/// 维码出来也 2 分钟就过期。修法：页面加载完自动点站方顶栏「登录」，二维
+/// 码框立刻弹出来；轮询时检测到二维码过期（「点击刷新」按钮出现）就自动点
+/// 刷新换一张新码。站方自己的二维码 + stateLogin 轮询在 WebView 里跑，
 /// 登上后写 userData cookie，App 照旧每 2 秒查 cookie 取登录结果。
 ///
 /// 其余沿用 v2.1.9：WKWebView 桌面 Safari UA（站方按手机一律给 `guide` 指引
@@ -31,24 +45,43 @@ struct WeChatLoginView: View {
     @State private var lastQRRefresh = Date.distantPast
 
     /// 自动点站方顶栏「登录」的 JS：登录框已打开返回 'open'，点了返回
-    /// 'clicked'，找不到入口返回 'notfound'。找入口按站方页面结构，不按
-    /// 写死的 class 名：优先 `aria-label="微信登录"` 的按钮（站方顶栏），
-    /// 兜底找文本正好是「登录」的按钮/链接，再兜底找文本「微信登录」的按钮
-    ///（首页横幅上的那个，点它同样弹登录框）。只点可见的元素。
+    /// 'clicked'，找不到入口返回 'notfound'。找入口按站方页面结构，标签不
+    /// 写死（站方改版换标签也认得）：① 先看二维码框在不在；② 任意标签的
+    /// `[aria-label="微信登录"]`；③ class 含 `tr-capsule__ava` 且含
+    /// `is-login` 的元素（顶栏那个带圆形头像的登录按钮，未登录时就是它，
+    /// 上面没有「登录」文字）；④ 文本正好是「登录」的 button/a/div/span；
+    /// ⑤ 文本「微信登录」的同样范围（首页横幅上的那个）。只点可见的元素，
+    /// 文本那两档只点最里层那个（跳过只是包着入口的外层容器）。
     fileprivate static let openLoginJS = """
         (function(){
           if (document.querySelector('.wx-login-site, .weixin-login-wrap, #wx-login-container')) return 'open';
-          var btn = document.querySelector('button[aria-label="微信登录"]');
-          if (btn && btn.getClientRects().length > 0) { btn.click(); return 'clicked'; }
-          var els = document.querySelectorAll('button, a');
-          for (var i = 0; i < els.length; i++) {
-            var el = els[i];
-            if (el.getClientRects().length > 0 && (el.textContent || '').trim() === '登录') { el.click(); return 'clicked'; }
+          var vis = function(el){ return el && el.getClientRects().length > 0; };
+          var lab = document.querySelectorAll('[aria-label="微信登录"]');
+          for (var l = 0; l < lab.length; l++) {
+            if (vis(lab[l])) { lab[l].click(); return 'clicked'; }
           }
-          for (var j = 0; j < els.length; j++) {
-            var el2 = els[j];
-            if (el2.getClientRects().length > 0 && (el2.textContent || '').trim() === '微信登录') { el2.click(); return 'clicked'; }
+          var caps = document.querySelectorAll('[class*="tr-capsule__ava"]');
+          for (var i = 0; i < caps.length; i++) {
+            var c = caps[i];
+            if (vis(c) && (c.getAttribute('class') || '').indexOf('is-login') >= 0) { c.click(); return 'clicked'; }
           }
+          var els = document.querySelectorAll('button, a, div, span');
+          var pick = function(txt){
+            for (var j = 0; j < els.length; j++) {
+              var el = els[j];
+              if (!vis(el) || (el.textContent || '').trim() !== txt) continue;
+              var inner = el.querySelectorAll('button, a, div, span');
+              var wrapped = false;
+              for (var m = 0; m < inner.length; m++) {
+                if ((inner[m].textContent || '').trim() === txt) { wrapped = true; break; }
+              }
+              if (wrapped) continue;
+              el.click(); return true;
+            }
+            return false;
+          };
+          if (pick('登录')) return 'clicked';
+          if (pick('微信登录')) return 'clicked';
           return 'notfound';
         })()
         """
@@ -114,6 +147,9 @@ struct WeChatLoginView: View {
 
     /// 登录框维护（和 cookie 轮询同一节拍，每 2 秒一次）：
     /// ① 还没打开过登录框：自动点站方顶栏「登录」，二维码框弹出来为止；
+    /// 只有框真的打开了（JS 返回 'open'）才算成功；'clicked' 只表示点了
+    /// 按钮，不代表框打开了（水合未完成、事件没触发、渲染慢都可能让这次
+    /// 点击落空），'notfound' 是按钮一时不存在；两种情况都下轮继续试。
     /// 站方是 SPA，水合完成前按钮可能还不存在，找不到就下轮再试，不报错。
     /// ② 登录框已打开：二维码过期（站方 2 分钟有效）或加载失败时，自动点
     /// 「点击刷新」/「重新生成」换一张新码；10 秒内只刷一次，防反复点。
@@ -121,7 +157,7 @@ struct WeChatLoginView: View {
         guard !didSucceed else { return }
         if !loginAutoOpened {
             let result = await evalJS(Self.openLoginJS)
-            if result == "clicked" || result == "open" {
+            if result == "open" {
                 loginAutoOpened = true
             }
             return
