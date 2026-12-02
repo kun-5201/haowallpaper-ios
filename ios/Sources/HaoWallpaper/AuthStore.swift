@@ -63,11 +63,29 @@ final class AuthStore: ObservableObject {
     }
 
     /// 从 WebView 的 userData cookie 值解析登录信息；解析失败返回 false。
+    ///
+    /// 站方 userData cookie 是双重编码（2026-12-02 用户贴的真实 cookie 证实）：
+    /// 值先 JSON.stringify 再包一层引号转义（整个值是一个 JSON 字符串，不是 JSON
+    /// 对象），再 URL 编码。URL 解码后是 `"{\"code\":\"...\",\"token\":\"...\"}"`，
+    /// 第一次 JSON 解析得到的是 String，必须把这个 String 再解析一次才是字典。
+    /// 两种都认：直接是字典的普通 JSON 对象也接受。
     @discardableResult
     func applyUserDataCookie(_ value: String) -> Bool {
         let decoded = value.removingPercentEncoding ?? value
         guard let data = decoded.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let first = try? JSONSerialization.jsonObject(with: data) else { return false }
+        // 双重编码：第一次解析得到 String，再解析一次才是字典；直接是字典就用它。
+        let json: [String: Any]?
+        if let dict = first as? [String: Any] {
+            json = dict
+        } else if let inner = first as? String,
+                  let innerData = inner.data(using: .utf8),
+                  let dict = try? JSONSerialization.jsonObject(with: innerData) as? [String: Any] {
+            json = dict
+        } else {
+            json = nil
+        }
+        guard let json = json,
               let token = json["token"] as? String, !token.isEmpty
         else { return false }
         self.token = token
