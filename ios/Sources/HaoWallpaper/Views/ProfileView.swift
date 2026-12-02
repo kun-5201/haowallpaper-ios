@@ -144,7 +144,7 @@ struct ProfileView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于")
                             .font(.headline)
-                        infoRow(label: "版本", value: "2.1.10")
+                        infoRow(label: "版本", value: "2.1.11")
                     }
                     .font(.subheadline)
 
