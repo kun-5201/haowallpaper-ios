@@ -3,6 +3,28 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.11（2026-12-02，userData cookie 双重编码修解析）
+
+- **根因（用户 15:07 贴的真实 cookie 证实）**：用户在站方其实已经登上了，
+  userData cookie 里有完整登录信息（userName king，token、code 都在），但
+  App 始终认不出、一直「无法登录」。原因是站方 userData cookie 的值是**双重
+  编码**：先 JSON.stringify 再包一层引号转义（整个值是一个 JSON 字符串，不
+  是 JSON 对象），再 URL 编码。URL 解码后是
+  `"{\"code\":\"...\",\"userName\":\"king\",\"token\":\"...\"}"`，最外层还有
+  一对引号、里面引号都带反斜杠。旧 `applyUserDataCookie` 只做一次 URL 解码
+  + 一次 JSON 解析，第一次解析得到的是 String，`as? [String: Any]` 转换
+  失败、guard 直接返回 false，token 永远存不下来。所以 2.1.8/2.1.9/2.1.10
+  的 WKWebView 登录全都卡在这里——站方登上了，App 读不出来。
+- **改了什么（只改 `AuthStore.applyUserDataCookie` 一处）**：URL 解码后 JSON
+  解析，如果结果是 String，就把这个 String 再当 JSON 解析一次；如果结果
+  直接就是字典，就用它。两种都认。取到字典后按原来方式取 token（非空才算
+  成功）、userName、userImg、userBrief、code，存好、设 HaoAPI token、persist。
+  改完先用用户贴的真实 cookie 值做了解析验证（双重编码、普通 JSON 对象、
+  坏值三路都对），token 不写进任何文件、不提交到仓库。
+- **不改的**：WKWebView 桌面 UA、加载完自动点站方「登录」、二维码过期自动
+  刷新、每 2 秒查 userData cookie 全部保留。登录仍需用户真机验证。
+- 关于只写版本号 2.1.11，不写构建日期、构建号、Commit。
+
 ## v2.1.10（2026-12-02，登录页自动弹二维码 + 过期自动刷新）
 
 - **根因（用户视频 07:03 证实）**：v2.1.9 的 WKWebView 只打开站方首页，
