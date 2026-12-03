@@ -3,6 +3,13 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.15（2026-12-04，人机验证改成后台静默自动完成，不再弹验证页）
+
+- **用户要求**：把人机验证关了，点「下载原图」就能直接下载。
+- **说明**：3004 是站方服务端强制的，客户端没法真正关掉站方那道检查；能做到的是不让用户看到、不用用户点——下载时站方返回 3004，App 在后台自己拿题、算题、提交验证，通过后直接重试下载。
+- **改了什么**：`APIClient.swift` 新增 `autoVerifyHumanCheck()`（拿题 → 本地算 SHA-256 工作量证明，盐原样用 → 用 v2.1.14 已验证的 `{"payload": base64}` 格式提交验证，全程无界面）；`DetailView.swift` 的 `downloadOriginal()` 改成循环重试：3004 时静默自动验证一次，通过就继续下载，只验证一次、失败就提示重试，不再弹验证页；删了 `AltchaView.swift`（验证页）和 `showAltcha` 状态及 sheet。
+- **不改的**：`fetchCertifyChallenge`、`verifyCertify`（v2.1.14 的 payload 格式不动）、登录、下载次数用完弹窗、其他下载逻辑。
+
 ## v2.1.14（2026-12-04，人机验证提交格式改成站方要的 {"payload": base64}）
 
 - **根因（用户 2026-12-04 07:06 截图 + 实测证实）**：下载原图时站方弹「人机验证」，题目已就绪，点「开始验证」后永远通不过。App 的 `verifyCertify` 直接 POST 原字段 `{algorithm, challenge, number, salt, signature}`，实测站方回 HTTP 400 Bad Request（`{"status":400,"error":"Bad Request","path":"/pc/certify/verify"}`）。站方 JS（VerifyUt 组件）证实站方自己是 `body: JSON.stringify({payload: P.value})`，即把五字段拼成 JSON 再 Base64 编码后提交；实测用这个格式就通（本地算出 number=49438，SHA256(盐+49438) 等于 challenge，盐原样用含 `?expires=...&` 后缀；站方回 HTTP 200 `{"status":200,"msg":"验证成功","type":1,"data":"ok"}`）。题目计算本身没问题，卡在提交格式。

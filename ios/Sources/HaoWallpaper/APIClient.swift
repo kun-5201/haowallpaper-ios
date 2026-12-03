@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum APIError: LocalizedError {
@@ -1416,5 +1417,34 @@ enum HaoAPI {
         if let status = json["status"] as? Int { return status == 200 }
         if let status = json["status"] as? String { return status == "200" }
         return false
+    }
+
+    /// 静默自动验证（v2.1.15）：站方 3004 是服务端强制的，客户端关不掉，
+    /// 但可以不弹界面、在后台自己算完再提交。拿题 → 本地算 SHA-256
+    /// 工作量证明（找 number 使 SHA256(salt + number) 的十六进制以
+    /// challenge 开头，盐原样用含 `?expires=...&` 后缀）→ verify。
+    /// 全程无界面、无需用户点按；失败返回 false，调用方不再重试。
+    static func autoVerifyHumanCheck() async -> Bool {
+        do {
+            let challenge = try await fetchCertifyChallenge()
+            var found: Int? = nil
+            for number in 0..<challenge.maxnumber {
+                if Task.isCancelled { return false }
+                let input = "\(challenge.salt)\(number)"
+                let digest = SHA256.hash(data: Data(input.utf8))
+                let hex = digest.map { String(format: "%02x", $0) }.joined()
+                if hex.hasPrefix(challenge.challenge) {
+                    found = number
+                    break
+                }
+                if number % 4096 == 0 {
+                    await Task.yield()
+                }
+            }
+            guard let number = found else { return false }
+            return try await verifyCertify(number: number, challenge: challenge)
+        } catch {
+            return false
+        }
     }
 }

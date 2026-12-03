@@ -37,8 +37,8 @@ struct DetailView: View {
     @State private var boards: [ForumBoard] = []
     @State private var detailsLoaded = false
 
-    // Altcha 人机验证（G16）与下载次数用完（G17）。
-    @State private var showAltcha = false
+    // 下载次数用完（G17）。人机验证（G16）v2.1.15 已改成后台静默自动完成，
+    // 不再弹验证页：3004 时自动算题验证后重试下载。
     @State private var showTaskCenter = false
     @State private var showExhaustedAlert = false
     @State private var exhaustedMessage = ""
@@ -322,12 +322,6 @@ struct DetailView: View {
                     Task { await downloadOriginal() }
                 }
                 loginPurpose = .none
-            }
-        }
-        .sheet(isPresented: $showAltcha) {
-            AltchaView {
-                // 人机验证通过后重试下载。
-                Task { await downloadOriginal() }
             }
         }
         .sheet(isPresented: $showTaskCenter) {
@@ -652,40 +646,61 @@ struct DetailView: View {
         }
         isDownloadingOriginal = true
         defer { isDownloadingOriginal = false }
-        // 429/400 限流在 fetchOriginalURL 里已经退避重试过，这里只调一次。
-        do {
-            switch try await HaoAPI.fetchOriginalURL(wtId: item.wtId) {
-            case .url(let url):
-                if item.isVideo {
-                    try await PhotoSaver.saveVideo(from: url)
+        // 429/400 限流在 fetchOriginalURL 里已经退避重试过。
+        // v2.1.15：站方 3004 时不再弹人机验证页，后台静默自动验证一次
+        // 通过后直接重试下载，用户只点一下「下载原图」。
+        var autoVerified = false
+        while true {
+            do {
+                switch try await HaoAPI.fetchOriginalURL(wtId: item.wtId) {
+                case .url(let url):
+                    if item.isVideo {
+                        try await PhotoSaver.saveVideo(from: url)
+                    } else {
+                        try await PhotoSaver.saveImage(from: url)
+                    }
+                    if let remaining = remainingDownloads {
+                        remainingDownloads = max(0, remaining - 1)
+                    }
+                    alertText = "原图已保存到相册"
+                    return
+                case .queued:
+                    alertText = "原图正在准备中，稍后再试一次"
+                    return
+                }
+            } catch let error as APIError {
+                if case .notLoggedIn = error {
+                    // 登录过期只清本地登录态并提示重新登录。
+                    authStore.logout()
+                    alertText = "登录已过期，请在「我的」页重新登录"
+                    return
+                } else if case .needsHumanCheck = error {
+                    // G16：站方 3004，后台静默自动验证，通过就重试，
+                    // 只自动验证一次，失败不再弹验证页。
+                    if autoVerified {
+                        alertText = "下载失败，请稍后再试一次"
+                        return
+                    }
+                    autoVerified = true
+                    if await HaoAPI.autoVerifyHumanCheck() {
+                        continue
+                    }
+                    alertText = "下载失败，请稍后再试一次"
+                    return
+                } else if let message = error.errorDescription,
+                          isDownloadExhausted(message) {
+                    // G17：下载次数用完，按站方原话弹窗，给去任务中心的入口。
+                    exhaustedMessage = message + "\n做任务可以领下载次数。"
+                    showExhaustedAlert = true
+                    return
                 } else {
-                    try await PhotoSaver.saveImage(from: url)
+                    alertText = error.errorDescription
+                    return
                 }
-                if let remaining = remainingDownloads {
-                    remainingDownloads = max(0, remaining - 1)
-                }
-                alertText = "原图已保存到相册"
-            case .queued:
-                alertText = "原图正在准备中，稍后再试一次"
+            } catch {
+                alertText = "原图下载失败：\(error.localizedDescription)"
+                return
             }
-        } catch let error as APIError {
-            if case .notLoggedIn = error {
-                // 登录过期只清本地登录态并提示重新登录。
-                authStore.logout()
-                alertText = "登录已过期，请在「我的」页重新登录"
-            } else if case .needsHumanCheck = error {
-                // G16：站方 3004，人机验证通过后重试下载。
-                showAltcha = true
-            } else if let message = error.errorDescription,
-                      isDownloadExhausted(message) {
-                // G17：下载次数用完，按站方原话弹窗，给去任务中心的入口。
-                exhaustedMessage = message + "\n做任务可以领下载次数。"
-                showExhaustedAlert = true
-            } else {
-                alertText = error.errorDescription
-            }
-        } catch {
-            alertText = "原图下载失败：\(error.localizedDescription)"
         }
     }
 
