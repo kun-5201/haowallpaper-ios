@@ -3,6 +3,12 @@
 haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
 只做浏览、搜索、收藏和预览图保存；登录后可在 App 内下载原图 4K。
 
+## v2.1.14（2026-12-04，人机验证提交格式改成站方要的 {"payload": base64}）
+
+- **根因（用户 2026-12-04 07:06 截图 + 实测证实）**：下载原图时站方弹「人机验证」，题目已就绪，点「开始验证」后永远通不过。App 的 `verifyCertify` 直接 POST 原字段 `{algorithm, challenge, number, salt, signature}`，实测站方回 HTTP 400 Bad Request（`{"status":400,"error":"Bad Request","path":"/pc/certify/verify"}`）。站方 JS（VerifyUt 组件）证实站方自己是 `body: JSON.stringify({payload: P.value})`，即把五字段拼成 JSON 再 Base64 编码后提交；实测用这个格式就通（本地算出 number=49438，SHA256(盐+49438) 等于 challenge，盐原样用含 `?expires=...&` 后缀；站方回 HTTP 200 `{"status":200,"msg":"验证成功","type":1,"data":"ok"}`）。题目计算本身没问题，卡在提交格式。
+- **改了什么（只改 `APIClient.swift` 的 `verifyCertify`）**：先把五字段拼成紧凑 JSON，再标准 Base64 编码（带 `=` 填充），然后 `postRawJSON(path: "/pc/certify/verify", body: ["payload": base64String])`。返回值判断不动（`verified` Bool / `status` Int==200 或 String=="200"），已能正确读站方返回的验证成功。
+- **不改的**：`fetchCertifyChallenge`（拿题）、AltchaView 的算题循环、下载原图里 3004 弹验证的逻辑、登录相关。登录仍需用户真机验证。
+
 ## v2.1.13（2026-12-02，登录检测改成 JS 里读 cookie 并解析）
 
 - **根因（用户 21:53 视频证实）**：站方在 WKWebView 里已经是登录状态（顶栏头像都出来了，有 99+ 消息角标），但登录页不自动关、App 的「我的」页和详情页仍显示「需登录」。App 读登录只靠 Swift 侧查 cookie store + document.cookie 再用 Swift 的 JSONSerialization 解析，这条解析链路（URL 解码 + JSONSerialization + 双重编码分支）在真机上就是不可靠，2.1.11 修过一次仍检不出。

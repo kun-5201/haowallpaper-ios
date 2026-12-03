@@ -1389,15 +1389,25 @@ enum HaoAPI {
         }
     }
 
-    /// Altcha 验证：POST /pc/certify/verify，明文 JSON 体
-    /// {algorithm, challenge, number, salt, signature}。返回是否通过。
+    /// Altcha 验证：POST /pc/certify/verify，明文 JSON 体 {"payload": base64}。
+    /// 站方要的是把五字段拼成紧凑 JSON 再 Base64 后的 payload（站方 JS
+    /// VerifyUt：body: JSON.stringify({payload: P.value})，P.value 是 Altcha
+    /// 控件 detail.payload）；直接发原字段站方回 HTTP 400、永远通不过。
+    /// 返回是否通过。
     static func verifyCertify(number: Int, challenge: AltchaChallenge) async throws -> Bool {
-        let data = try await postRawJSON(path: "/pc/certify/verify", body: [
+        let payloadObject: [String: Any] = [
             "algorithm": challenge.algorithm,
             "challenge": challenge.challenge,
             "number": number,
             "salt": challenge.salt,
             "signature": challenge.signature,
+        ]
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payloadObject) else {
+            return false
+        }
+        let payload = payloadData.base64EncodedString()
+        let data = try await postRawJSON(path: "/pc/certify/verify", body: [
+            "payload": payload,
         ])
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
