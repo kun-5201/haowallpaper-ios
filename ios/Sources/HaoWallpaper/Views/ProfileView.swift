@@ -6,6 +6,7 @@ import SwiftUI
 struct ProfileView: View {
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var authStore: AuthStore
+    @EnvironmentObject private var history: HistoryStore
 
     @State private var showLogin = false
     @State private var remainingDownloads: Int? = nil
@@ -93,6 +94,14 @@ struct ProfileView: View {
                             LocalFavoritesView(columns: columns)
                         }
 
+                        rowLink(
+                            title: "浏览记录",
+                            subtitle: "点进详情页的壁纸",
+                            trailing: "\(history.items.count) 张"
+                        ) {
+                            HistoryView()
+                        }
+
                         // 消息通知：登录时有未读数且大于 0 才显示红色角标；
                         // 失败或匿名不显示。点按进通知列表页。
                         NavigationLink {
@@ -144,7 +153,7 @@ struct ProfileView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于")
                             .font(.headline)
-                        infoRow(label: "版本", value: "2.1.14")
+                        infoRow(label: "版本", value: "2.1.16")
                     }
                     .font(.subheadline)
 

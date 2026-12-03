@@ -12,6 +12,7 @@ struct DetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var authStore: AuthStore
+    @EnvironmentObject private var history: HistoryStore
 
     @State private var showLogin = false
     @State private var loginPurpose: LoginPurpose = .none
@@ -295,6 +296,8 @@ struct DetailView: View {
             UserProfileView(uid: target.uid, name: target.name)
         }
         .task {
+            // 进详情页就记一条浏览记录（去重、最新在前，最多 100 条）。
+            history.record(item)
             await loadDetails()
             await loadServerState()
         }

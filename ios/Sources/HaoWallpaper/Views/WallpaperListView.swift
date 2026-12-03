@@ -40,6 +40,12 @@ struct WallpaperListView: View {
     @State private var loadTask: Task<Void, Never>? = nil
     /// 加载序号：只有最新一次加载能改列表、清 loading 标志，旧的回来也作废。
     @State private var loadID = 0
+    /// 首次加载标志：从详情页返回时 .task 会再跑一次，这里只让第一次
+    /// 真正加载，返回时不再重置到第 1 页，列表和滚动位置都留在原地。
+    @State private var hasLoaded = false
+    /// 最后点进详情的那张壁纸：返回时滚回它所在的位置。
+    @State private var lastViewedId: String? = nil
+    @State private var restoreNeeded = false
 
     init(query: WallpaperQuery, linkDestination: WallpaperListLinkDestination = .detail) {
         self.query = query
@@ -119,13 +125,20 @@ struct WallpaperListView: View {
         .task {
             await appState.loadCategoriesIfNeeded()
             await appState.loadFacetsIfNeeded()
-            await runLoad(reset: true)
+            // 只在第一次出现时加载；从详情页返回时 .task 会再跑，
+            // 这里直接跳过，不重置、不回第 1 页。
+            if !hasLoaded {
+                hasLoaded = true
+                await runLoad(reset: true)
+            }
         }
         .onChange(of: query) { _ in
             // 父级 query 变了（发现页切类型、筛选结果页切类型/进新筛选）：
-            // 排序和筛选项跟 query 同步，重置加载。
+            // 排序和筛选项跟 query 同步，重置加载；旧的返回位置作废。
             sortType = query.sortType
             activeFilter = query.filter
+            lastViewedId = nil
+            restoreNeeded = false
             requestLoad(reset: true)
         }
     }
@@ -190,71 +203,93 @@ struct WallpaperListView: View {
     // MARK: - 子视图
 
     private var listView: some View {
-        ScrollView {
-            LazyVGrid(columns: query.kind.columns, spacing: 12) {
-                ForEach(items) { item in
-                    Group {
-                        if linkDestination == .avatarCrop {
-                            NavigationLink(value: AvatarCropTarget(item: item)) {
-                                WallpaperCardView(
-                                    item: item, kind: query.kind,
-                                    serverFavorited: serverFavorited[item.wtId] ?? false
-                                )
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: query.kind.columns, spacing: 12) {
+                    ForEach(items) { item in
+                        Group {
+                            if linkDestination == .avatarCrop {
+                                NavigationLink(value: AvatarCropTarget(item: item)) {
+                                    WallpaperCardView(
+                                        item: item, kind: query.kind,
+                                        serverFavorited: serverFavorited[item.wtId] ?? false
+                                    )
+                                }
+                            } else {
+                                NavigationLink(value: item) {
+                                    WallpaperCardView(
+                                        item: item, kind: query.kind,
+                                        serverFavorited: serverFavorited[item.wtId] ?? false
+                                    )
+                                }
                             }
-                        } else {
-                            NavigationLink(value: item) {
-                                WallpaperCardView(
-                                    item: item, kind: query.kind,
-                                    serverFavorited: serverFavorited[item.wtId] ?? false
-                                )
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.wtId)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            // 记住点进去的那张，返回时滚回它。
+                            lastViewedId = item.wtId
+                            restoreNeeded = true
+                        })
+                        .onAppear {
+                            if item == items.last {
+                                requestLoad(reset: false)
                             }
                         }
                     }
-                    .buttonStyle(.plain)
-                    .onAppear {
-                        if item == items.last {
-                            requestLoad(reset: false)
+                    if isLoadingMore {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .gridCellColumns(query.kind.columns.count)
+                    }
+                }
+                .padding()
+                if let loadMoreError {
+                    Button("加载失败（\(loadMoreError)），点按重试") {
+                        requestLoad(reset: false)
+                    }
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.bottom)
+                }
+            }
+            .onAppear {
+                // 从详情页返回：滚回点进去的那张壁纸所在的位置，
+                // 而不是回到第 1 页；那张不在当前列表里就不滚。
+                if restoreNeeded, let id = lastViewedId,
+                   items.contains(where: { $0.wtId == id }) {
+                    restoreNeeded = false
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        withAnimation(.none) {
+                            proxy.scrollTo(id, anchor: .center)
                         }
                     }
                 }
-                if isLoadingMore {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .gridCellColumns(query.kind.columns.count)
+            }
+            // 底部翻页栏（跟原站一样自己选页）：上一页 / 当前页 / 下一页，
+            // 点页码可以输入任意页跳转；再留 88pt，避开 iOS 26 悬浮 tab 栏。
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    // 2000 页封顶提示（站方 capped 字段）：翻到头时显示原站文案，
+                    // 提示换个筛选条件找更深处的壁纸。
+                    if capped, page >= totalPages, totalPages > 0 {
+                        Text("已到可翻页上限（共 \(totalPages) 页）。换个分类、色系或排序，能找到更深处的壁纸。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .background(.bar)
+                    }
+                    pageBar
+                    Color.clear.frame(height: 88)
                 }
             }
-            .padding()
-            if let loadMoreError {
-                Button("加载失败（\(loadMoreError)），点按重试") {
-                    requestLoad(reset: false)
-                }
-                .font(.caption)
-                .foregroundColor(.red)
-                .padding(.bottom)
+            .refreshable {
+                await runLoad(reset: true)
             }
-        }
-        // 底部翻页栏（跟原站一样自己选页）：上一页 / 当前页 / 下一页，
-        // 点页码可以输入任意页跳转；再留 88pt，避开 iOS 26 悬浮 tab 栏。
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                // 2000 页封顶提示（站方 capped 字段）：翻到头时显示原站文案，
-                // 提示换个筛选条件找更深处的壁纸。
-                if capped, page >= totalPages, totalPages > 0 {
-                    Text("已到可翻页上限（共 \(totalPages) 页）。换个分类、色系或排序，能找到更深处的壁纸。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .background(.bar)
-                }
-                pageBar
-                Color.clear.frame(height: 88)
-            }
-        }
-        .refreshable {
-            await runLoad(reset: true)
         }
         .navigationDestination(for: WallpaperItem.self) { item in
             DetailView(item: item)
@@ -430,6 +465,11 @@ struct WallpaperListView: View {
 
     /// 点按入口（跳页/上一页/下一页）：同上，指定目标页。
     private func requestLoadPage(_ targetPage: Int, reset: Bool) {
+        // 换页/换排序/下拉刷新都是主动重置，旧的返回位置作废。
+        if reset {
+            lastViewedId = nil
+            restoreNeeded = false
+        }
         loadTask?.cancel()
         loadID += 1
         let id = loadID
