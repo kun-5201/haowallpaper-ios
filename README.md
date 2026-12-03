@@ -11,6 +11,7 @@ haowallpaper.com 的非官方第三方 iOS 客户端（SwiftUI，iOS 16.2+）。
   - `WallpaperListView.swift`：加 `hasLoaded` 标志，只第一次出现时加载，返回时不再重置；点卡片时记下那张的 wtId，返回时用 `ScrollViewReader` 滚回它（居中）；换排序/筛选/跳页/下拉刷新时清掉返回位置。
   - 新增 `HistoryStore.swift`（UserDefaults `hao.history.v1`，倒序、去重、最多 100 条）+ `HistoryView.swift`（我的页进，3 列网格，点卡片进详情，可清空）；`HaoWallpaperApp.swift` 注入 `HistoryStore`；`DetailView.swift` 进页就 `history.record(item)`（列表、搜索、收藏、相似推荐进详情都记）；`ProfileView.swift`「我的」页加「浏览记录」一行（带张数）。
   - 含 2.1.15 全部改动：人机验证后台静默自动完成（`APIClient.autoVerifyHumanCheck`，3004 时自动验证一次后重试下载，不弹验证页；`AltchaView.swift` 已删）。
+  - 翻页栏（用户 2026-12-04 07:26 截图 + 效果图确认）：底部「上一页 / 第 X 页 / 下一页」从满宽实色栏改成透明毛玻璃胶囊悬浮条，紧贴在底部 tab 栏上面（底边离屏底 78pt），透过它能看到下面的壁纸；列表底部留白 132pt，最后一行不被悬浮条和 tab 栏盖住。
 - **不改的**：登录、下载次数、其他下载逻辑、列表分页与排序。
 
 ## v2.1.15（2026-12-04，人机验证改成后台静默自动完成，不再弹验证页；构建后未发，并进 2.1.16）

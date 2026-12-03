@@ -267,10 +267,19 @@ struct WallpaperListView: View {
                     }
                 }
             }
-            // 底部翻页栏（跟原站一样自己选页）：上一页 / 当前页 / 下一页，
-            // 点页码可以输入任意页跳转；再留 88pt，避开 iOS 26 悬浮 tab 栏。
+            // 底部留白 132pt：给透明翻页悬浮条 + 悬浮 tab 栏留位置，
+            // 最后一行壁纸不被它们盖住。
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
+                Color.clear.frame(height: 132)
+            }
+            .refreshable {
+                await runLoad(reset: true)
+            }
+            // 翻页栏：透明毛玻璃悬浮条，紧贴在底部 tab 栏上面
+            // （底边离屏底 78pt），透过它能看到下面的壁纸，
+            // 不再是一整条实色栏盖住壁纸。
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 6) {
                     // 2000 页封顶提示（站方 capped 字段）：翻到头时显示原站文案，
                     // 提示换个筛选条件找更深处的壁纸。
                     if capped, page >= totalPages, totalPages > 0 {
@@ -278,17 +287,13 @@ struct WallpaperListView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal)
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity)
-                            .background(.bar)
+                            .background(.ultraThinMaterial, in: Capsule())
                     }
                     pageBar
-                    Color.clear.frame(height: 88)
                 }
-            }
-            .refreshable {
-                await runLoad(reset: true)
+                .padding(.bottom, 78)
             }
         }
         .navigationDestination(for: WallpaperItem.self) { item in
@@ -300,6 +305,7 @@ struct WallpaperListView: View {
     }
 
     /// 底部翻页栏：上一页 / 第 X 页 / 共 Y 页 / 下一页。
+    /// 透明毛玻璃胶囊悬浮条（不是满宽实色栏），紧贴 tab 栏上面。
     private var pageBar: some View {
         HStack(spacing: 12) {
             Button {
@@ -323,9 +329,9 @@ struct WallpaperListView: View {
             .disabled(!hasMore || isLoading || isLoadingMore)
         }
         .font(.subheadline)
+        .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 
     /// 跳页弹窗：输入页码跳转，常用页码点一下就跳。
